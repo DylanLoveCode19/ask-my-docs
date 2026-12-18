@@ -1,0 +1,187 @@
+"""Offline unit tests for deterministic retrieval metrics and eval-fast v0."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from shutil import copyfile
+
+import pytest
+
+from askdocs.config import RetrievalConfig, Settings
+from askdocs.evals.metrics import (
+    GoldenItem,
+    evaluate_retrieval_results,
+    hit_at_k,
+    load_golden_dataset,
+    percentile,
+    reciprocal_rank,
+)
+from askdocs.evals.run_eval import run_fast_eval
+from askdocs.ingest.chunking import Chunk
+from askdocs.retrieval.fusion import RetrievedChunk
+from askdocs.retrieval.pipeline import RetrievalPipeline
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_hit_at_k_and_reciprocal_rank() -> None:
+    retrieved = ["doc_a", "doc_a", "doc_b", "doc_c"]
+
+    assert hit_at_k(retrieved, ["doc_b"], k=1) == 0.0
+    assert hit_at_k(retrieved, ["doc_b"], k=2) == 0.0
+    assert hit_at_k(retrieved, ["doc_b"], k=3) == 1.0
+    assert hit_at_k(retrieved, ["doc_z"], k=5) == 0.0
+
+    # Strict chunk-rank MRR: doc_b first appears at 1-based rank 3.
+    assert reciprocal_rank(retrieved, ["doc_b"], k=5) == pytest.approx(1 / 3)
+    assert reciprocal_rank(retrieved, ["doc_b"], k=2) == 0.0
+    # Multi-doc gold set matches the earliest appearing gold doc.
+    assert reciprocal_rank(retrieved, ["doc_c", "doc_a"], k=5) == pytest.approx(1.0)
+
+
+def test_percentile() -> None:
+    assert percentile([], 95) == 0.0
+    assert percentile([10.0], 95) == 10.0
+    assert percentile([1.0, 2.0, 3.0, 4.0, 5.0], 50) == pytest.approx(3.0)
+    assert percentile([1.0, 2.0, 3.0, 4.0, 5.0], 95) == pytest.approx(4.8)
+
+
+def test_evaluate_retrieval_results_skips_unanswerable_items() -> None:
+    items = [
+        GoldenItem(
+            id="q1",
+            question="Q1",
+            answerable=True,
+            gold_docs=["a.md"],
+            reference_answer="A1",
+            tags=["ragas"],
+        ),
+        GoldenItem(
+            id="q2",
+            question="Q2",
+            answerable=True,
+            gold_docs=["b.md"],
+            reference_answer="A2",
+            tags=["langfuse"],
+        ),
+        GoldenItem(
+            id="u1",
+            question="Unanswerable",
+            answerable=False,
+            gold_docs=[],
+            reference_answer="",
+            tags=["unanswerable"],
+        ),
+    ]
+    retrieved = {
+        "q1": ["a.md", "x.md"],
+        "q2": ["x.md", "b.md"],
+    }
+    latencies = {"q1": 10.0, "q2": 30.0}
+
+    summary = evaluate_retrieval_results("hybrid", items, retrieved, latencies, k=5)
+
+    assert summary.num_questions == 2
+    assert summary.hit_at_1 == pytest.approx(0.5)
+    assert summary.hit_at_3 == pytest.approx(1.0)
+    assert summary.hit_at_k == pytest.approx(1.0)
+    assert summary.mrr == pytest.approx(0.75)
+    assert summary.mean_latency_ms == pytest.approx(20.0)
+
+
+def test_load_real_golden_dataset() -> None:
+    items = load_golden_dataset(ROOT / "data/eval/golden.jsonl")
+    assert len(items) == 40
+    assert sum(1 for item in items if item.answerable) == 30
+    assert sum(1 for item in items if not item.answerable) == 10
+
+
+def test_run_fast_eval_evaluates_bm25_dense_and_hybrid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in list(os.environ):
+        if name.lower().split("__", maxsplit=1)[0] in Settings.model_fields:
+            monkeypatch.delenv(name)
+    (tmp_path / "config").mkdir()
+    copyfile(ROOT / "config/app.yaml", tmp_path / "config/app.yaml")
+
+    golden_file = tmp_path / "golden.jsonl"
+    golden_file.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "id": "q1",
+                        "question": "What is caching TTL?",
+                        "answerable": True,
+                        "gold_docs": ["langfuse/caching.mdx"],
+                        "reference_answer": "60s",
+                        "tags": ["langfuse"],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "id": "u1",
+                        "question": "Unanswerable?",
+                        "answerable": False,
+                        "gold_docs": [],
+                        "reference_answer": "",
+                        "tags": ["unanswerable"],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVAL__GOLDEN_PATH", str(golden_file))
+    settings = Settings()
+
+    hit_chunk = Chunk(
+        chunk_id="c1",
+        doc="langfuse/caching.mdx",
+        source="langfuse",
+        heading_path="Caching",
+        text="TTL is 60s.",
+        start_char=0,
+        end_char=11,
+        token_count=4,
+    )
+    miss_chunk = Chunk(
+        chunk_id="c2",
+        doc="ragas/other.md",
+        source="ragas",
+        heading_path="Other",
+        text="Unrelated.",
+        start_char=0,
+        end_char=10,
+        token_count=2,
+    )
+
+    class StubRetriever:
+        def __init__(self, chunks: list[Chunk], stage: str) -> None:
+            self._chunks = chunks
+            self._stage = stage
+
+        def retrieve(self, query: str, top_n: int) -> list[RetrievedChunk]:
+            return [
+                RetrievedChunk(chunk=c, score=float(10 - i), source_stage=self._stage)
+                for i, c in enumerate(self._chunks[:top_n])
+            ]
+
+    pipeline = RetrievalPipeline(
+        bm25_retriever=StubRetriever([miss_chunk, hit_chunk], "bm25"),
+        dense_retriever=StubRetriever([hit_chunk, miss_chunk], "dense"),
+        config=RetrievalConfig(bm25_top_n=5, dense_top_n=5, fusion_top_m=5, top_k=5, rrf_k=60),
+    )
+
+    summaries = run_fast_eval(settings, pipeline=pipeline)
+
+    assert set(summaries.keys()) == {"bm25", "dense", "hybrid"}
+    assert summaries["bm25"].mrr == pytest.approx(0.5)
+    assert summaries["dense"].mrr == pytest.approx(1.0)
+    assert summaries["hybrid"].hit_at_k == pytest.approx(1.0)
+    assert summaries["hybrid"].num_questions == 1

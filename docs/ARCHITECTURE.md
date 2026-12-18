@@ -47,6 +47,14 @@ reports/           # eval outputs (gitignored except baseline.json)
   while keeping the short `chunk_id` in the payload. `data/index/manifest.json` records
   corpus/chunk counts and indexing config.
 - **Why RRF:** needs no score normalisation between BM25 and cosine. ~20 lines, unit-tested.
+- **Hybrid retrieval (M2):** `BM25Retriever` loads `data/index/bm25/` and filters out
+  zero-score (`<= 0.0`) padded hits before fusion so non-matching chunks do not receive
+  RRF votes. `DenseRetriever` embeds queries via `Embedder.embed_query` and queries Qdrant
+  with `query_points`. `RetrievalPipeline` runs BM25 and dense concurrently via
+  `ThreadPoolExecutor`, fuses with RRF (`k=60`, deterministic tie-breaking by
+  `(-score, best_rank, chunk_id)`), and records per-stage latencies (`bm25_ms`, `dense_ms`,
+  `fuse_ms`, `total_ms`). `eval-fast` computes `hit@k` and chunk-rank `MRR@k` over
+  answerable golden items with zero LLM calls.
 - **Local models = near-zero marginal cost.** Only the generator and the Ragas judge call an API.
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.
 - **Cost accounting:** price per 1M input/output tokens in `config/app.yaml`;

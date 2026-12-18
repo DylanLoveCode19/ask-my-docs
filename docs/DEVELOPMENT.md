@@ -3,7 +3,9 @@
 M0 provides the installable package, validated configuration, an empty FastAPI
 application, offline smoke tests, and PR lint/test automation. M1 adds pinned corpus
 sync/loading, heading-aware chunking with stable IDs, and dual Qdrant + BM25s indexing.
-Retrieval, generation, and evaluation remain reserved for later milestones.
+M2 adds BM25 + Qdrant dense retrievers, RRF hybrid fusion, and deterministic `eval-fast`
+v0 retrieval metrics. Reranking, generation, tracing, and full Ragas evaluation remain
+reserved for later milestones.
 
 ## Setup and checks
 
@@ -39,8 +41,10 @@ and starts Qdrant with a persistent named volume. `make ingest` runs
 rebuilding the Qdrant collection (`askdocs_chunks`) and `data/index/bm25/` plus
 `data/index/manifest.json` and printing file/chunk counts. Pass `--sync` (or
 `--sync-only`) to re-download the pinned upstream commits from GitHub and regenerate
-`data/corpus/SOURCES.md`. `make eval-fast` and `make eval-full` are reserved for
-later milestones.
+`data/corpus/SOURCES.md`. `make eval-fast` runs `uv run python -m askdocs.evals.run_eval --mode fast`
+against the local BM25 index and running Qdrant instance to report `hit@1`, `hit@3`,
+`hit@5`, `MRR@5`, and retrieval latency for `bm25`, `dense`, and `hybrid` with zero LLM
+calls. `make eval-full` is reserved for M6.
 
 ## Configuration
 
