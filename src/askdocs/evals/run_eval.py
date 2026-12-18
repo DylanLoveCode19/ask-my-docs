@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from askdocs.config import Settings
 from askdocs.evals.metrics import (
+    GenerationEvalSummary,
+    QuestionGenerationResult,
     RetrievalEvalSummary,
     StageLatencies,
+    evaluate_generation_results,
     evaluate_retrieval_results,
     load_golden_dataset,
 )
+from askdocs.generation.citations import GroundedGenerator
+from askdocs.generation.llm import LLMClient, OpenAILLMClient
+from askdocs.retrieval.fusion import RetrievedChunk
 from askdocs.retrieval.pipeline import (
     RetrievalMode,
     RetrievalPipeline,
@@ -188,6 +195,97 @@ def format_retrieval_markdown(summaries: Mapping[RetrievalMode, RetrievalEvalSum
     return "\n".join(lines)
 
 
+def run_generation_eval(
+    settings: Settings,
+    *,
+    pipeline: RetrievalPipeline | None = None,
+    llm_client: LLMClient | None = None,
+    top_k: int | None = None,
+) -> GenerationEvalSummary:
+    """Run grounded generation + citation enforcement across all golden questions."""
+    k = top_k if top_k is not None else settings.retrieval.top_k
+    if k <= 0:
+        raise ValueError("top_k must be positive")
+    items = load_golden_dataset(Path(settings.eval.golden_path))
+
+    owned_client = None
+    active_pipeline = pipeline
+    if active_pipeline is None:
+        active_pipeline, owned_client = build_retrieval_pipeline(settings, enable_reranker=True)
+
+    active_llm = llm_client or OpenAILLMClient.from_settings(settings)
+    generator = GroundedGenerator(
+        llm_client=active_llm,
+        config=settings.generation,
+        price_input_per_m=settings.llm_price_input_per_m,
+        price_output_per_m=settings.llm_price_output_per_m,
+    )
+
+    try:
+        rows: list[QuestionGenerationResult] = []
+        retrieved_by_id: dict[str, list[RetrievedChunk]] = {}
+        for item in items:
+            started = time.perf_counter()
+            retrieval = active_pipeline.retrieve(item.question, mode="hybrid+rerank", top_k=k)
+            generation = generator.generate(item.question, retrieval.chunks)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            retrieved_by_id[item.id] = list(retrieval.chunks)
+            rows.append(
+                QuestionGenerationResult(
+                    id=item.id,
+                    answerable=item.answerable,
+                    refused=generation.refused,
+                    refusal_reason=generation.refusal_reason,
+                    attempts=generation.attempts,
+                    citations=generation.citations,
+                    citations_valid=True,
+                    latency_ms=elapsed_ms,
+                    usage=generation.usage,
+                )
+            )
+        return evaluate_generation_results(
+            rows,
+            retrieved_by_id=retrieved_by_id,
+            config=settings.generation,
+        )
+    finally:
+        if owned_client is not None:
+            owned_client.close()
+
+
+def format_generation_summary(summary: GenerationEvalSummary) -> str:
+    """Format M4 generation, citation validity, refusal accuracy, and latency summary."""
+    total_q = summary.num_answerable + summary.num_unanswerable
+    lines = [
+        f"eval-generation ({total_q} questions: {summary.num_answerable} answerable, "
+        f"{summary.num_unanswerable} unanswerable)",
+        f"  Citation validity rate:   {summary.citation_validity_rate:.3f} "
+        f"({summary.answered_count} non-refused answers)",
+        f"  Refusal accuracy:         {summary.refusal_accuracy:.3f} "
+        f"(unanswerable refused)",
+        f"  Answerable answered rate: {summary.answerable_answered_rate:.3f} "
+        f"(false refusal rate: {summary.false_refusal_rate:.3f})",
+        f"  Corrective retries used:  {summary.retry_count}",
+        f"  Refusals by reason:       {summary.refusals_by_reason}",
+        f"  Latency mean / p50 / p95: {summary.mean_latency_ms:.1f} ms / "
+        f"{summary.p50_latency_ms:.1f} ms / {summary.p95_latency_ms:.1f} ms",
+        f"  Tokens (in / out):        {summary.total_prompt_tokens} / "
+        f"{summary.total_completion_tokens}",
+        f"  Cost (total / mean):      ${summary.total_cost_usd:.5f} / "
+        f"${summary.mean_cost_usd:.5f}",
+    ]
+    false_refusals = [r.id for r in summary.per_question if r.answerable and r.refused]
+    missed_refusals = [r.id for r in summary.per_question if not r.answerable and not r.refused]
+    invalid_cites = [r.id for r in summary.per_question if not r.citations_valid]
+    if false_refusals:
+        lines.append(f"  False refusals (answerable): {', '.join(false_refusals)}")
+    if missed_refusals:
+        lines.append(f"  Missed refusals (unanswerable): {', '.join(missed_refusals)}")
+    if invalid_cites:
+        lines.append(f"  Invalid citations: {', '.join(invalid_cites)}")
+    return "\n".join(lines)
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m askdocs.evals.run_eval",
@@ -195,9 +293,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("fast", "full"),
+        choices=("fast", "generation", "full"),
         default="fast",
-        help="Evaluation mode: 'fast' (deterministic, no LLM) or 'full' (M6 Ragas).",
+        help=(
+            "Evaluation mode: 'fast' (deterministic retrieval, no LLM), "
+            "'generation' (M4 citation & refusal eval), or 'full' (M6 Ragas)."
+        ),
     )
     parser.add_argument(
         "--k",
@@ -214,13 +315,18 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for `make eval-fast`."""
+    """CLI entrypoint for `make eval-fast` and `--mode generation`."""
     args = _parse_args(argv)
     if args.mode == "full":
         print("Full Ragas LLM-judged evaluation (`--mode full`) is scheduled for M6.")
         return 2
 
     settings = Settings()
+    if args.mode == "generation":
+        gen_summary = run_generation_eval(settings, top_k=args.k)
+        print(format_generation_summary(gen_summary))
+        return 0
+
     summaries = run_fast_eval(settings, top_k=args.k)
     if args.markdown:
         print(format_retrieval_markdown(summaries))

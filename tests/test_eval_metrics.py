@@ -10,10 +10,12 @@ from shutil import copyfile
 
 import pytest
 
-from askdocs.config import RetrievalConfig, Settings
+from askdocs.config import GenerationConfig, RetrievalConfig, Settings
 from askdocs.evals.metrics import (
     GoldenItem,
+    QuestionGenerationResult,
     StageLatencies,
+    evaluate_generation_results,
     evaluate_retrieval_results,
     hit_at_k,
     load_golden_dataset,
@@ -21,10 +23,13 @@ from askdocs.evals.metrics import (
     reciprocal_rank,
 )
 from askdocs.evals.run_eval import (
+    format_generation_summary,
     format_retrieval_markdown,
     format_retrieval_table,
     run_fast_eval,
 )
+from askdocs.generation.citations import Citation
+from askdocs.generation.llm import TokenUsage
 from askdocs.ingest.chunking import Chunk
 from askdocs.retrieval.fusion import RetrievedChunk
 from askdocs.retrieval.pipeline import RetrievalPipeline
@@ -240,3 +245,95 @@ def test_run_fast_eval_evaluates_all_four_modes_and_formats_tables(
     md_table = format_retrieval_markdown(summaries)
     for token in ("| `bm25` |", "| `dense` |", "| `hybrid` |", "| `hybrid+rerank` |", "Rerank ms"):
         assert token in md_table
+
+
+def test_evaluate_generation_results_computes_citation_validity_and_refusal_accuracy() -> None:
+    chunk = Chunk(
+        chunk_id="c1",
+        doc="langfuse/caching.mdx",
+        source="langfuse",
+        heading_path="Caching",
+        text="Default cache TTL is 60 seconds in Langfuse SDKs.",
+        start_char=0,
+        end_char=49,
+        token_count=10,
+    )
+    rc = RetrievedChunk(chunk=chunk, score=5.0, source_stage="rerank")
+    gen_config = GenerationConfig()
+
+    rows = [
+        QuestionGenerationResult(
+            id="q1",
+            answerable=True,
+            refused=False,
+            refusal_reason=None,
+            attempts=1,
+            citations=[
+                Citation(
+                    doc="langfuse/caching.mdx",
+                    chunk_id="c1",
+                    quote="Default cache TTL is 60 seconds in Langfuse SDKs.",
+                )
+            ],
+            citations_valid=True,
+            latency_ms=100.0,
+            usage=TokenUsage(prompt_tokens=100, completion_tokens=30, cost_usd=0.0001),
+        ),
+        QuestionGenerationResult(
+            id="q2",
+            answerable=True,
+            refused=True,
+            refusal_reason="low_confidence",
+            attempts=0,
+            citations=[],
+            citations_valid=True,
+            latency_ms=50.0,
+            usage=TokenUsage(),
+        ),
+        QuestionGenerationResult(
+            id="u1",
+            answerable=False,
+            refused=True,
+            refusal_reason="low_confidence",
+            attempts=0,
+            citations=[],
+            citations_valid=True,
+            latency_ms=40.0,
+            usage=TokenUsage(),
+        ),
+        QuestionGenerationResult(
+            id="u2",
+            answerable=False,
+            refused=False,
+            refusal_reason=None,
+            attempts=1,
+            citations=[
+                Citation(
+                    doc="langfuse/caching.mdx",
+                    chunk_id="c1",
+                    quote="Default cache TTL is 60 seconds in Langfuse SDKs.",
+                )
+            ],
+            citations_valid=True,
+            latency_ms=120.0,
+            usage=TokenUsage(prompt_tokens=100, completion_tokens=20, cost_usd=0.0001),
+        ),
+    ]
+
+    summary = evaluate_generation_results(
+        rows,
+        retrieved_by_id={"q1": [rc], "q2": [], "u1": [], "u2": [rc]},
+        config=gen_config,
+    )
+
+    assert summary.num_answerable == 2
+    assert summary.num_unanswerable == 2
+    assert summary.citation_validity_rate == pytest.approx(1.0)
+    assert summary.refusal_accuracy == pytest.approx(0.5)
+    assert summary.answerable_answered_rate == pytest.approx(0.5)
+    assert summary.false_refusal_rate == pytest.approx(0.5)
+    assert summary.total_cost_usd == pytest.approx(0.0002)
+
+    rendered = format_generation_summary(summary)
+    assert "Citation validity rate" in rendered
+    assert "Refusal accuracy" in rendered

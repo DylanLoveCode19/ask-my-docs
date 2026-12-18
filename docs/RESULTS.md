@@ -45,3 +45,28 @@ Stage latency columns (`BM25 ms`, `Dense ms`, `Fuse ms`, `Rerank ms`) report per
 3. **Targets (`config/thresholds.yaml`):** `hybrid+rerank` clears the initial retrieval thresholds by a wide margin (`Hit@5 = 1.000 >= 0.80`, `MRR@5 = 0.922 >= 0.60`).
 4. **Latency budget note:** Local CPU reranking of 20 candidates with `BAAI/bge-reranker-base` adds ~2.1s mean (~2.66s p95) and accounts for ~98% of retrieval latency (with a small ONNX Runtime thread-pool warm-state overhead on subsequent `dense` calls: `7.3 ms -> 36.3 ms`). End-to-end retrieval p50 (`2.12s`) and p95 (`2.66s`) stay below the overall `3.0s` / `8.0s` request latency targets, though M4 generation latency will make CPU reranking the main tuning lever (e.g., lowering `fusion_top_m` from 20 to 12–15 if needed after M5–M6 end-to-end profiling).
 5. **M4 confidence-gate signal:** On the 40-question golden set, `hybrid+rerank` top-1 raw logits separate cleanly between answerable questions (30 items: min `2.758`, median `6.576`, max `8.690`) and unanswerable questions (10 items: min `-4.611`, median `0.105`, max `2.981`, with 9/10 `<= 1.648`), providing a strong calibration baseline for M4's refusal gate.
+
+---
+
+## M4 Generation & Citation Enforcement
+
+End-to-end grounded generation evaluation (`uv run python -m askdocs.evals.run_eval --mode generation`) across all 40 questions in `data/eval/golden.jsonl` (30 answerable, 10 unanswerable) using `hybrid+rerank` (`top_k=5`), `generation.min_rerank_score=2.0`, `max_retries=1`, and `LLM_MODEL=gemini-3.5-flash-lite` via Gemini's OpenAI-compatible endpoint.
+
+| Metric | Value | Target (`config/thresholds.yaml`) |
+|---|---:|---:|
+| Citation validity rate (28 non-refused answers) | **1.000** | `= 1.00` |
+| Refusal accuracy (10 unanswerable questions) | **1.000** | `>= 0.80` |
+| Answerable answered rate (30 answerable questions) | 0.933 (28/30) | — |
+| False refusal rate (answerable) | 0.067 (`q001`, `q030`) | — |
+| Corrective retries triggered (all recovered) | 2 | — |
+| Refusals by reason | `low_confidence: 9`, `llm_refused: 3` | — |
+| End-to-end latency (mean / p50 / p95) | 4290.2 ms / 3698.4 ms / 8481.6 ms | `< 3000 ms` / `< 8000 ms` |
+| Total tokens across 40 queries (prompt / completion) | 66,197 / 8,075 | — |
+| Total / mean USD cost (free tier prices = 0) | `$0.00000` / `$0.00000` | `< $0.005` |
+
+### M4 Takeaways
+
+1. **Zero ungrounded answers (`1.000` citation validity):** All 28 non-refused answers passed independent re-validation of `chunk_id` membership, ground-truth `doc` mapping, and verbatim/near-verbatim quote alignment. Two initial responses required a single corrective retry and recovered cleanly (`citation_validation_failed = 0`).
+2. **Perfect refusal accuracy (`1.000`, 10/10):** 9 of 10 unanswerable questions were blocked at the rerank confidence gate (`min_rerank_score=2.0`) with zero LLM calls, and the 1 remaining unanswerable question (`u002`) was explicitly refused by the LLM (`llm_refused`).
+3. **Conservative behavior on multi-part queries:** Two answerable multi-part questions (`q001`, `q030`, where `q030` spans two docs) were conservatively refused by the LLM rather than guessing when a sub-detail fell outside the top-5 chunks.
+4. **Latency observation for M5–M6:** End-to-end p50 (`3.70s`) and p95 (`8.48s`) sit slightly above the initial `3.0s` / `8.0s` targets because local CPU cross-encoder reranking of 20 candidates consumes ~2.1s before the LLM round-trip (~1.6–2.2s). M5 Langfuse span tracing will break this down per request, and M6 can evaluate lowering `fusion_top_m` (e.g., 20 → 12) if needed without touching thresholds.

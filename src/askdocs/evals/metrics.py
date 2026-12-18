@@ -8,6 +8,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from askdocs.config import GenerationConfig
+from askdocs.generation.citations import Citation, RefusalReason, quote_matches_chunk
+from askdocs.generation.llm import TokenUsage
+from askdocs.retrieval.fusion import RetrievedChunk
+
 
 class GoldenItem(BaseModel):
     """A single evaluation example loaded from data/eval/golden.jsonl."""
@@ -214,4 +219,141 @@ def evaluate_retrieval_results(
         p50_stage_ms=p50_stage,
         p95_stage_ms=p95_stage,
         per_question=per_question,
+    )
+
+
+class QuestionGenerationResult(BaseModel):
+    """Per-question grounded generation outcome for M4/M6 evaluation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    answerable: bool
+    refused: bool
+    refusal_reason: RefusalReason | None = None
+    attempts: int
+    citations: list[Citation]
+    citations_valid: bool
+    latency_ms: float
+    usage: TokenUsage
+
+
+class GenerationEvalSummary(BaseModel):
+    """Aggregate citation validity, refusal accuracy, latency, and cost metrics."""
+
+    model_config = ConfigDict(frozen=True)
+
+    num_answerable: int
+    num_unanswerable: int
+    answered_count: int
+    citation_validity_rate: float
+    refusal_accuracy: float
+    answerable_answered_rate: float
+    false_refusal_rate: float
+    retry_count: int
+    refusals_by_reason: dict[str, int]
+    mean_latency_ms: float
+    p50_latency_ms: float
+    p95_latency_ms: float
+    total_prompt_tokens: int
+    total_completion_tokens: int
+    total_cost_usd: float
+    mean_cost_usd: float
+    per_question: list[QuestionGenerationResult]
+
+
+def _citations_are_valid(
+    citations: Sequence[Citation],
+    retrieved_chunks: Sequence[RetrievedChunk],
+    config: GenerationConfig,
+) -> bool:
+    """Independently re-verify every citation maps to a retrieved chunk with a matching quote."""
+    if not citations:
+        return False
+    chunk_by_id = {rc.chunk.chunk_id: rc.chunk for rc in retrieved_chunks}
+    for citation in citations:
+        chunk = chunk_by_id.get(citation.chunk_id)
+        if chunk is None or citation.doc != chunk.doc:
+            return False
+        if not quote_matches_chunk(
+            citation.quote,
+            chunk.text,
+            min_quote_chars=config.min_quote_chars,
+            match_threshold=config.quote_match_threshold,
+        ):
+            return False
+    return True
+
+
+def evaluate_generation_results(
+    rows: Sequence[QuestionGenerationResult],
+    *,
+    retrieved_by_id: Mapping[str, Sequence[RetrievedChunk]],
+    config: GenerationConfig,
+) -> GenerationEvalSummary:
+    """Compute citation validity rate, refusal accuracy, coverage, latency, and cost."""
+    if not rows:
+        raise ValueError("Cannot evaluate empty generation results")
+
+    verified_rows: list[QuestionGenerationResult] = []
+    refusals_by_reason: dict[str, int] = {}
+
+    for row in rows:
+        if row.refused:
+            is_valid = len(row.citations) == 0
+            reason_key = row.refusal_reason or "unknown"
+            refusals_by_reason[reason_key] = refusals_by_reason.get(reason_key, 0) + 1
+        else:
+            is_valid = _citations_are_valid(
+                row.citations,
+                retrieved_by_id.get(row.id, ()),
+                config,
+            )
+        verified_rows.append(row.model_copy(update={"citations_valid": is_valid}))
+
+    answerable = [r for r in verified_rows if r.answerable]
+    unanswerable = [r for r in verified_rows if not r.answerable]
+    non_refused = [r for r in verified_rows if not r.refused]
+
+    citation_validity_rate = (
+        sum(1 for r in non_refused if r.citations_valid) / len(non_refused)
+        if non_refused
+        else 1.0
+    )
+    refusal_accuracy = (
+        sum(1 for r in unanswerable if r.refused) / len(unanswerable)
+        if unanswerable
+        else 1.0
+    )
+    answerable_answered_rate = (
+        sum(1 for r in answerable if not r.refused) / len(answerable)
+        if answerable
+        else 0.0
+    )
+    false_refusal_rate = 1.0 - answerable_answered_rate if answerable else 0.0
+
+    latencies = [r.latency_ms for r in verified_rows]
+    total_prompt = sum(r.usage.prompt_tokens for r in verified_rows)
+    total_completion = sum(r.usage.completion_tokens for r in verified_rows)
+    total_cost = sum(r.usage.cost_usd for r in verified_rows)
+    n = len(verified_rows)
+
+    return GenerationEvalSummary(
+        num_answerable=len(answerable),
+        num_unanswerable=len(unanswerable),
+        answered_count=len(non_refused),
+        citation_validity_rate=citation_validity_rate,
+        refusal_accuracy=refusal_accuracy,
+        answerable_answered_rate=answerable_answered_rate,
+        false_refusal_rate=false_refusal_rate,
+        retry_count=sum(1 for r in verified_rows if r.attempts > 1),
+        refusals_by_reason=dict(sorted(refusals_by_reason.items())),
+        mean_latency_ms=sum(latencies) / n,
+        p50_latency_ms=percentile(latencies, 50.0),
+        p95_latency_ms=percentile(latencies, 95.0),
+        total_prompt_tokens=total_prompt,
+        total_completion_tokens=total_completion,
+        total_cost_usd=total_cost,
+        mean_cost_usd=total_cost / n,
+        per_question=verified_rows,
     )

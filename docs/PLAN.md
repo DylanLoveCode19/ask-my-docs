@@ -96,10 +96,31 @@ lifting both `Hit@3` and `Hit@5` to **1.000 (30/30)** with zero misses at k=5. M
 pending and requires a separate request.
 
 ## M4 Generation + citation enforcement
-- [ ] Prompt that outputs JSON `{answer, citations[]}` using only provided chunk ids
-- [ ] Citation validator + one corrective retry + refusal path + confidence gate
-- [ ] `POST /ask` and `GET /health`
+- [x] Prompt that outputs JSON `{answer, citations[]}` using only provided chunk ids
+- [x] Citation validator + one corrective retry + refusal path + confidence gate
+- [x] `POST /ask` and `GET /health`
 - Acceptance: tests with a fake LLM cover valid, invalid id, fake quote, and no-context cases; citation validity = 1.00 on golden set; refusal accuracy reported
+
+**M4 acceptance complete (2026-12-18).** Added `openai` (runtime) and `httpx` (dev)
+dependencies, `GenerationConfig`, `obs/cost.py` (`compute_cost_usd`), provider-agnostic
+`LLMClient` / `OpenAILLMClient`, grounded JSON prompts, citation validator (`quote_matches_chunk`
++ `validate_generation` + confidence gate + 1 corrective retry + refusal fallback in
+`GroundedGenerator`), FastAPI `POST /ask` and `GET /health` routes, and `--mode generation`
+evaluation on branch `feat/m4-generation-citations`. `make lint` (ruff + strict mypy across
+28 files) and `make test` (67 offline unit tests covering valid, invalid id, fake quote,
+missing citations, no-context/low-confidence, explicit LLM refusal, and FastAPI endpoints)
+passed.
+
+Live 40-question golden-set run (`uv run python -m askdocs.evals.run_eval --mode generation`
+against `LLM_MODEL=gemini-3.5-flash-lite`; full details in `docs/RESULTS.md`):
+- **Citation validity rate:** `1.000` (28/28 non-refused answers independently verified; 2 corrective retries recovered)
+- **Refusal accuracy (unanswerable):** `1.000` (10/10 refused: 9 at the `min_rerank_score=2.0` confidence gate with 0 LLM tokens, 1 via `llm_refused`)
+- **Answerable answered rate:** `0.933` (28/30; 2 conservative `llm_refused` on `q001`, `q030`)
+- **Latency (mean / p50 / p95):** `4290.2 ms` / `3698.4 ms` / `8481.6 ms`
+
+Live HTTP smoke check (`GET /health` -> 200 `ok`; `POST /ask` answerable -> 200 cited;
+`POST /ask` unanswerable -> 200 `refused: true`, 0 tokens) also passed. M5 remains pending
+and requires a separate request.
 
 ## M5 Observability
 - [ ] Langfuse tracing with spans per stage, token usage, cost, trace_id in response

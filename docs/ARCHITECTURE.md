@@ -62,6 +62,18 @@ reports/           # eval outputs (gitignored except baseline.json)
   over the top `fusion_top_m` RRF candidates while preserving verbatim `chunk.text` for
   M4 citation checks. Raw cross-encoder logits are stored on `RetrievedChunk.score`
   (`source_stage="rerank"`) with deterministic tie-breaking preserving upstream RRF order.
+- **Grounded generation & citation enforcement (M4):** `OpenAILLMClient` implements the
+  `LLMClient` protocol against any OpenAI-compatible endpoint via `.env` (`LLM_BASE_URL`,
+  `LLM_API_KEY`, `LLM_MODEL`) with JSON mode and configurable transport retries
+  (`generation.api_max_retries`). `GroundedGenerator` enforces a pre-generation rerank
+  confidence gate (`generation.min_rerank_score=2.0`), parses and validates every returned
+  citation (`chunk_id` in retrieved context, authoritative `Chunk.doc` mapping, and
+  verbatim/near-verbatim substring match via `quote_matches_chunk` with minimum length
+  `min_quote_chars=12` and `quote_match_threshold=0.90`), performs up to `max_retries=1`
+  corrective retries on failure, and otherwise refuses cleanly. `api/main.py` exposes
+  `POST /ask` and `GET /health` via `create_app(service=...)` with lazy lifespan
+  initialization so importing the module or running offline `TestClient` tests needs no
+  external services.
 - **Local models = near-zero marginal cost.** Only the generator and the Ragas judge call an API.
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.
 - **Cost accounting:** price per 1M input/output tokens in `config/app.yaml`;

@@ -46,6 +46,20 @@ class RetrievalConfig(BaseModel):
     rerank_batch_size: int = Field(default=32, gt=0)
 
 
+class GenerationConfig(BaseModel):
+    """Grounded generation, confidence gate, and citation validation settings."""
+
+    model_config = ConfigDict(extra="forbid")
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=1024, gt=0)
+    timeout_s: float = Field(default=30.0, gt=0.0)
+    api_max_retries: int = Field(default=5, ge=0)
+    max_retries: int = Field(default=1, ge=0)
+    min_rerank_score: float = Field(default=2.0)
+    min_quote_chars: int = Field(default=12, gt=0)
+    quote_match_threshold: float = Field(default=0.90, gt=0.0, le=1.0)
+
+
 class CorpusSourceConfig(BaseModel):
     """Pinned upstream documentation source definition."""
 
@@ -92,6 +106,7 @@ class Settings(BaseSettings):
     models: ModelConfig
     chunking: ChunkingConfig
     retrieval: RetrievalConfig
+    generation: GenerationConfig = Field(default_factory=GenerationConfig)
     ingest: IngestConfig
     eval: EvalConfig
     llm_base_url: str = ""
