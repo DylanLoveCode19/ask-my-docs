@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Protocol
@@ -21,6 +20,8 @@ from askdocs.api.schemas import (
 from askdocs.config import Settings
 from askdocs.generation.citations import GroundedGenerator
 from askdocs.generation.llm import OpenAILLMClient
+from askdocs.obs.logging import RequestLogRecord, log_ask_request
+from askdocs.obs.tracing import NoopTracer, Tracer, build_tracer
 from askdocs.retrieval.pipeline import RetrievalPipeline, build_retrieval_pipeline
 
 
@@ -44,23 +45,79 @@ class AskService:
         *,
         pipeline: RetrievalPipeline,
         generator: GroundedGenerator,
+        tracer: Tracer | None = None,
+        flush_on_request: bool = False,
         health_probe: Callable[[], HealthResponse] | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._generator = generator
+        self._tracer: Tracer = tracer or NoopTracer()
+        self._flush_on_request = flush_on_request
         self._health_probe = health_probe
 
     def ask(self, request: AskRequest) -> AskResponse:
         """Retrieve, rerank, generate, and validate citations for one user question."""
         started = time.perf_counter()
-        trace_id = uuid.uuid4().hex
-        retrieval = self._pipeline.retrieve(
-            request.question,
-            mode="hybrid+rerank",
-            top_k=request.top_k,
+        try:
+            with self._tracer.start_trace(
+                "ask",
+                input={"question": request.question, "top_k": request.top_k},
+            ) as root_span:
+                trace_id = root_span.trace_id
+                retrieval = self._pipeline.retrieve(
+                    request.question,
+                    mode="hybrid+rerank",
+                    top_k=request.top_k,
+                )
+                generation = self._generator.generate(request.question, retrieval.chunks)
+                latency_ms = int(round((time.perf_counter() - started) * 1000.0))
+
+                root_span.update(
+                    output={
+                        "answer": generation.answer,
+                        "refused": generation.refused,
+                        "refusal_reason": generation.refusal_reason,
+                        "citation_count": len(generation.citations),
+                    },
+                    metadata={
+                        "latency_ms": latency_ms,
+                        "bm25_ms": round(retrieval.bm25_ms, 3),
+                        "dense_ms": round(retrieval.dense_ms, 3),
+                        "fuse_ms": round(retrieval.fuse_ms, 3),
+                        "rerank_ms": round(retrieval.rerank_ms, 3),
+                        "generate_ms": round(generation.generate_ms, 3),
+                        "validate_ms": round(generation.validate_ms, 3),
+                        "prompt_tokens": generation.usage.prompt_tokens,
+                        "completion_tokens": generation.usage.completion_tokens,
+                        "cost_usd": generation.usage.cost_usd,
+                        "attempts": generation.attempts,
+                    },
+                )
+        finally:
+            if self._flush_on_request:
+                self._tracer.flush()
+
+        log_ask_request(
+            RequestLogRecord(
+                trace_id=trace_id,
+                question_chars=len(request.question),
+                top_k=request.top_k,
+                refused=generation.refused,
+                refusal_reason=generation.refusal_reason,
+                citation_count=len(generation.citations),
+                attempts=generation.attempts,
+                latency_ms=latency_ms,
+                bm25_ms=round(retrieval.bm25_ms, 3),
+                dense_ms=round(retrieval.dense_ms, 3),
+                fuse_ms=round(retrieval.fuse_ms, 3),
+                rerank_ms=round(retrieval.rerank_ms, 3),
+                generate_ms=round(generation.generate_ms, 3),
+                validate_ms=round(generation.validate_ms, 3),
+                prompt_tokens=generation.usage.prompt_tokens,
+                completion_tokens=generation.usage.completion_tokens,
+                cost_usd=generation.usage.cost_usd,
+            )
         )
-        generation = self._generator.generate(request.question, retrieval.chunks)
-        latency_ms = int(round((time.perf_counter() - started) * 1000.0))
 
         return AskResponse(
             answer=generation.answer,
@@ -95,18 +152,26 @@ class AskService:
         )
 
 
-def build_ask_service(settings: Settings) -> tuple[AskService, QdrantClient | None]:
+def build_ask_service(
+    settings: Settings,
+) -> tuple[AskService, QdrantClient | None, Tracer]:
     """Build production AskService from runtime Settings.
 
-    Returns (service, owned_qdrant_client) so the FastAPI lifespan can close Qdrant cleanly.
+    Returns (service, owned_qdrant_client, tracer) so FastAPI lifespan can close both cleanly.
     """
-    pipeline, owned_client = build_retrieval_pipeline(settings, enable_reranker=True)
+    tracer = build_tracer(settings)
+    pipeline, owned_client = build_retrieval_pipeline(
+        settings,
+        enable_reranker=True,
+        tracer=tracer,
+    )
     llm_client = OpenAILLMClient.from_settings(settings)
     generator = GroundedGenerator(
         llm_client=llm_client,
         config=settings.generation,
         price_input_per_m=settings.llm_price_input_per_m,
         price_output_per_m=settings.llm_price_output_per_m,
+        tracer=tracer,
     )
 
     def _probe_health() -> HealthResponse:
@@ -131,9 +196,11 @@ def build_ask_service(settings: Settings) -> tuple[AskService, QdrantClient | No
     service = AskService(
         pipeline=pipeline,
         generator=generator,
+        tracer=tracer,
+        flush_on_request=settings.observability.flush_on_request,
         health_probe=_probe_health,
     )
-    return service, owned_client
+    return service, owned_client, tracer
 
 
 def create_app(
@@ -146,15 +213,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         owned_client: QdrantClient | None = None
+        owned_tracer: Tracer | None = None
         if service is not None:
             application.state.service = service
         else:
             active_settings = settings or Settings()
-            built_service, owned_client = build_ask_service(active_settings)
+            built_service, owned_client, owned_tracer = build_ask_service(active_settings)
             application.state.service = built_service
         try:
             yield
         finally:
+            if owned_tracer is not None:
+                owned_tracer.shutdown()
             if owned_client is not None:
                 owned_client.close()
 

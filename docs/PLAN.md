@@ -123,9 +123,28 @@ Live HTTP smoke check (`GET /health` -> 200 `ok`; `POST /ask` answerable -> 200 
 and requires a separate request.
 
 ## M5 Observability
-- [ ] Langfuse tracing with spans per stage, token usage, cost, trace_id in response
-- [ ] Per-request latency and cost logged; p50/p95 computed in eval run
+- [x] Langfuse tracing with spans per stage, token usage, cost, trace_id in response
+- [x] Per-request latency and cost logged; p50/p95 computed in eval run
 - Acceptance: one `/ask` call shows a full trace in Langfuse; screenshot saved to `docs/img/`
+
+**M5 acceptance complete (2026-12-18).** Added `langfuse>=5.0,<6` (OpenTelemetry-native
+Langfuse v5 SDK), `ObservabilityConfig` in `config/app.yaml` / `src/askdocs/config.py`
+(supporting both `LANGFUSE_BASE_URL` and `LANGFUSE_HOST`), `Tracer` / `SpanHandle`
+protocols with `NoopTracer` + `LangfuseTracer` (`src/askdocs/obs/tracing.py`), structured
+JSON per-request latency and cost logging (`src/askdocs/obs/logging.py`), OpenTelemetry
+root-context isolation + `contextvars.copy_context()` thread propagation across
+`RetrievalPipeline`, `GroundedGenerator`, and `AskService`, and per-stage p50/p95 latency
+plus cost percentiles and opt-in `--trace` eval score attachment in `evals/` on branch
+`feat/m5-observability`. `make lint` (ruff + strict mypy across 29 files) and `make test`
+(77 offline unit tests) passed, and `make eval-fast` confirmed zero regressions
+(`hybrid+rerank`: `Hit@5=1.000`, `MRR@5=0.922`, `p50=2098.3 ms`, `p95=2584.4 ms`).
+
+Live `POST /ask` trace verified in Langfuse Cloud (`trace_id=334a814fa57cee4020c7f3407dd58ee8`,
+`4.76 s`, `2,227` input / `185` output tokens, `$0.00`, 2 verified citations) with clean
+root `ask` span (`parent=None`) and all 6 child spans (`retrieve_bm25`, `retrieve_dense`,
+`fuse`, `rerank`, `generate`, `validate_citations`) directly nested underneath; trace
+screenshot saved to `docs/img/langfuse_trace.png`. M6 remains pending and requires a
+separate request.
 
 ## M6 Eval + CI gate
 - [ ] `run_eval.py`: deterministic metrics + latency + cost; writes `reports/eval_<sha>.json`

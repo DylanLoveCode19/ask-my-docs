@@ -91,6 +91,16 @@ class EvalConfig(BaseModel):
     golden_path: str = Field(min_length=1)
 
 
+class ObservabilityConfig(BaseModel):
+    """Langfuse tracing and per-request observability settings."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    flush_on_request: bool = True
+    environment: str = Field(default="local", min_length=1)
+    sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
 class Settings(BaseSettings):
     """Runtime settings; instantiate from the repository working directory."""
 
@@ -109,6 +119,7 @@ class Settings(BaseSettings):
     generation: GenerationConfig = Field(default_factory=GenerationConfig)
     ingest: IngestConfig
     eval: EvalConfig
+    observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""
@@ -120,7 +131,14 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_base_url: str = ""
     qdrant_url: str = "http://localhost:6333"
+
+    @property
+    def effective_langfuse_host(self) -> str:
+        """Resolve Langfuse base URL from LANGFUSE_BASE_URL or legacy LANGFUSE_HOST."""
+        raw = self.langfuse_base_url.strip() or self.langfuse_host.strip()
+        return raw.rstrip("/")
 
     @classmethod
     def settings_customise_sources(

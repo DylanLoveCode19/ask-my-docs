@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,6 +13,7 @@ from qdrant_client import QdrantClient
 
 from askdocs.config import RetrievalConfig, Settings
 from askdocs.ingest.indexer import Embedder, FastEmbedder
+from askdocs.obs.tracing import NoopTracer, Tracer
 from askdocs.retrieval.bm25 import BM25Retriever
 from askdocs.retrieval.dense import DenseRetriever
 from askdocs.retrieval.fusion import RetrievedChunk, Retriever, reciprocal_rank_fusion
@@ -44,11 +46,13 @@ class RetrievalPipeline:
         config: RetrievalConfig,
         *,
         reranker: Reranker | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self._bm25 = bm25_retriever
         self._dense = dense_retriever
         self._config = config
         self._reranker = reranker
+        self._tracer: Tracer = tracer or NoopTracer()
 
     @property
     def has_reranker(self) -> bool:
@@ -56,31 +60,80 @@ class RetrievalPipeline:
         return self._reranker is not None
 
     def _timed_retrieve(
-        self, retriever: Retriever, query: str, top_n: int
+        self,
+        retriever: Retriever,
+        query: str,
+        top_n: int,
+        *,
+        span_name: str,
     ) -> tuple[list[RetrievedChunk], float]:
-        started = time.perf_counter()
-        hits = retriever.retrieve(query, top_n=top_n)
-        return hits, (time.perf_counter() - started) * 1000.0
+        with self._tracer.start_span(
+            span_name,
+            input={"query": query, "top_n": top_n},
+        ) as span:
+            started = time.perf_counter()
+            hits = retriever.retrieve(query, top_n=top_n)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            span.update(
+                output={
+                    "hit_count": len(hits),
+                    "top_docs": [hit.chunk.doc for hit in hits[:5]],
+                },
+                metadata={"latency_ms": round(elapsed_ms, 3)},
+            )
+        return hits, elapsed_ms
 
     def _run_hybrid_fusion(
         self, query: str, effective_k: int
     ) -> tuple[list[RetrievedChunk], float, float, float]:
         bm25_n = max(self._config.bm25_top_n, effective_k)
         dense_n = max(self._config.dense_top_n, effective_k)
+        bm25_ctx = contextvars.copy_context()
+        dense_ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            bm25_future = pool.submit(self._timed_retrieve, self._bm25, query, bm25_n)
-            dense_future = pool.submit(self._timed_retrieve, self._dense, query, dense_n)
+            bm25_future = pool.submit(
+                bm25_ctx.run,
+                self._timed_retrieve,
+                self._bm25,
+                query,
+                bm25_n,
+                span_name="retrieve_bm25",
+            )
+            dense_future = pool.submit(
+                dense_ctx.run,
+                self._timed_retrieve,
+                self._dense,
+                query,
+                dense_n,
+                span_name="retrieve_dense",
+            )
             bm25_hits, bm25_ms = bm25_future.result()
             dense_hits, dense_ms = dense_future.result()
 
-        fuse_start = time.perf_counter()
         fusion_m = max(self._config.fusion_top_m, effective_k)
-        fused = reciprocal_rank_fusion(
-            [bm25_hits, dense_hits],
-            k=self._config.rrf_k,
-            top_m=fusion_m,
-        )
-        fuse_ms = (time.perf_counter() - fuse_start) * 1000.0
+        with self._tracer.start_span(
+            "fuse",
+            input={
+                "bm25_hits": len(bm25_hits),
+                "dense_hits": len(dense_hits),
+                "rrf_k": self._config.rrf_k,
+                "fusion_top_m": fusion_m,
+            },
+        ) as fuse_span:
+            fuse_start = time.perf_counter()
+            fused = reciprocal_rank_fusion(
+                [bm25_hits, dense_hits],
+                k=self._config.rrf_k,
+                top_m=fusion_m,
+            )
+            fuse_ms = (time.perf_counter() - fuse_start) * 1000.0
+            fuse_span.update(
+                output={
+                    "fused_count": len(fused),
+                    "top_docs": [item.chunk.doc for item in fused[:5]],
+                },
+                metadata={"latency_ms": round(fuse_ms, 3)},
+            )
         return fused, bm25_ms, dense_ms, fuse_ms
 
     def retrieve(
@@ -97,7 +150,9 @@ class RetrievalPipeline:
         total_start = time.perf_counter()
 
         if mode == "bm25":
-            hits, bm25_ms = self._timed_retrieve(self._bm25, query, effective_k)
+            hits, bm25_ms = self._timed_retrieve(
+                self._bm25, query, effective_k, span_name="retrieve_bm25"
+            )
             total_ms = (time.perf_counter() - total_start) * 1000.0
             return RetrievalResult(
                 mode=mode,
@@ -110,7 +165,9 @@ class RetrievalPipeline:
             )
 
         if mode == "dense":
-            hits, dense_ms = self._timed_retrieve(self._dense, query, effective_k)
+            hits, dense_ms = self._timed_retrieve(
+                self._dense, query, effective_k, span_name="retrieve_dense"
+            )
             total_ms = (time.perf_counter() - total_start) * 1000.0
             return RetrievalResult(
                 mode=mode,
@@ -139,9 +196,25 @@ class RetrievalPipeline:
             )
 
         assert self._reranker is not None
-        rerank_start = time.perf_counter()
-        reranked = self._reranker.rerank(query, fused, top_k=effective_k)
-        rerank_ms = (time.perf_counter() - rerank_start) * 1000.0
+        with self._tracer.start_span(
+            "rerank",
+            input={
+                "query": query,
+                "candidate_count": len(fused),
+                "top_k": effective_k,
+            },
+        ) as rerank_span:
+            rerank_start = time.perf_counter()
+            reranked = self._reranker.rerank(query, fused, top_k=effective_k)
+            rerank_ms = (time.perf_counter() - rerank_start) * 1000.0
+            rerank_span.update(
+                output={
+                    "reranked_count": len(reranked),
+                    "top_score": reranked[0].score if reranked else None,
+                    "top_docs": [item.chunk.doc for item in reranked[:5]],
+                },
+                metadata={"latency_ms": round(rerank_ms, 3)},
+            )
         total_ms = (time.perf_counter() - total_start) * 1000.0
 
         return RetrievalResult(
@@ -162,6 +235,7 @@ def build_retrieval_pipeline(
     qdrant_client: QdrantClient | None = None,
     reranker: Reranker | None = None,
     enable_reranker: bool = True,
+    tracer: Tracer | None = None,
 ) -> tuple[RetrievalPipeline, QdrantClient | None]:
     """Construct a RetrievalPipeline from runtime Settings.
 
@@ -191,5 +265,6 @@ def build_retrieval_pipeline(
         dense_retriever=dense_retriever,
         config=settings.retrieval,
         reranker=active_reranker,
+        tracer=tracer,
     )
     return pipeline, owned_client

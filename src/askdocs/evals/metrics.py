@@ -36,6 +36,8 @@ class StageLatencies(BaseModel):
     dense_ms: float = 0.0
     fuse_ms: float = 0.0
     rerank_ms: float = 0.0
+    generate_ms: float = 0.0
+    validate_ms: float = 0.0
     total_ms: float = 0.0
 
 
@@ -136,6 +138,8 @@ def _aggregate_stage_latencies(
     dense = [s.dense_ms for s in stages]
     fuse = [s.fuse_ms for s in stages]
     rerank = [s.rerank_ms for s in stages]
+    generate = [s.generate_ms for s in stages]
+    validate = [s.validate_ms for s in stages]
     total = [s.total_ms for s in stages]
 
     mean_stage = StageLatencies(
@@ -143,6 +147,8 @@ def _aggregate_stage_latencies(
         dense_ms=sum(dense) / n,
         fuse_ms=sum(fuse) / n,
         rerank_ms=sum(rerank) / n,
+        generate_ms=sum(generate) / n,
+        validate_ms=sum(validate) / n,
         total_ms=sum(total) / n,
     )
     p50_stage = StageLatencies(
@@ -150,6 +156,8 @@ def _aggregate_stage_latencies(
         dense_ms=percentile(dense, 50.0),
         fuse_ms=percentile(fuse, 50.0),
         rerank_ms=percentile(rerank, 50.0),
+        generate_ms=percentile(generate, 50.0),
+        validate_ms=percentile(validate, 50.0),
         total_ms=percentile(total, 50.0),
     )
     p95_stage = StageLatencies(
@@ -157,6 +165,8 @@ def _aggregate_stage_latencies(
         dense_ms=percentile(dense, 95.0),
         fuse_ms=percentile(fuse, 95.0),
         rerank_ms=percentile(rerank, 95.0),
+        generate_ms=percentile(generate, 95.0),
+        validate_ms=percentile(validate, 95.0),
         total_ms=percentile(total, 95.0),
     )
     return mean_stage, p50_stage, p95_stage
@@ -235,6 +245,8 @@ class QuestionGenerationResult(BaseModel):
     citations: list[Citation]
     citations_valid: bool
     latency_ms: float
+    stage_latencies: StageLatencies = Field(default_factory=StageLatencies)
+    trace_id: str = ""
     usage: TokenUsage
 
 
@@ -255,10 +267,15 @@ class GenerationEvalSummary(BaseModel):
     mean_latency_ms: float
     p50_latency_ms: float
     p95_latency_ms: float
+    mean_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
+    p50_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
+    p95_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
     total_prompt_tokens: int
     total_completion_tokens: int
     total_cost_usd: float
     mean_cost_usd: float
+    p50_cost_usd: float = 0.0
+    p95_cost_usd: float = 0.0
     per_question: list[QuestionGenerationResult]
 
 
@@ -333,10 +350,14 @@ def evaluate_generation_results(
     false_refusal_rate = 1.0 - answerable_answered_rate if answerable else 0.0
 
     latencies = [r.latency_ms for r in verified_rows]
+    costs = [r.usage.cost_usd for r in verified_rows]
     total_prompt = sum(r.usage.prompt_tokens for r in verified_rows)
     total_completion = sum(r.usage.completion_tokens for r in verified_rows)
-    total_cost = sum(r.usage.cost_usd for r in verified_rows)
+    total_cost = sum(costs)
     n = len(verified_rows)
+    mean_stage, p50_stage, p95_stage = _aggregate_stage_latencies(
+        [r.stage_latencies for r in verified_rows]
+    )
 
     return GenerationEvalSummary(
         num_answerable=len(answerable),
@@ -351,9 +372,14 @@ def evaluate_generation_results(
         mean_latency_ms=sum(latencies) / n,
         p50_latency_ms=percentile(latencies, 50.0),
         p95_latency_ms=percentile(latencies, 95.0),
+        mean_stage_ms=mean_stage,
+        p50_stage_ms=p50_stage,
+        p95_stage_ms=p95_stage,
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
         total_cost_usd=total_cost,
         mean_cost_usd=total_cost / n,
+        p50_cost_usd=percentile(costs, 50.0),
+        p95_cost_usd=percentile(costs, 95.0),
         per_question=verified_rows,
     )

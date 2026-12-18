@@ -52,3 +52,9 @@ llm_price_output_per_m: 0.0
 
 eval:
   golden_path: data/eval/golden.jsonl
+
+observability:
+  enabled: true
+  flush_on_request: true
+  environment: local
+  sample_rate: 1.0

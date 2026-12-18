@@ -11,6 +11,7 @@ dependencies = [
     "bm25s>=0.3.17",
     "fastapi>=0.115,<1",
     "fastembed>=0.10.0",
+    "langfuse>=5.0,<6",
     "openai>=1.60,<3",
     "pydantic>=2.10,<3",
     "pydantic-settings[yaml]>=2.8,<3",

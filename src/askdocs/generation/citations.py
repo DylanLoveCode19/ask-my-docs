@@ -19,6 +19,7 @@ from askdocs.generation.prompts import (
     build_generation_messages,
 )
 from askdocs.obs.cost import compute_cost_usd
+from askdocs.obs.tracing import NoopTracer, Tracer
 from askdocs.retrieval.fusion import RetrievedChunk
 
 RefusalReason = Literal["low_confidence", "llm_refused", "citation_validation_failed"]
@@ -243,11 +244,13 @@ class GroundedGenerator:
         *,
         price_input_per_m: float = 0.0,
         price_output_per_m: float = 0.0,
+        tracer: Tracer | None = None,
     ) -> None:
         self._llm = llm_client
         self._config = config
         self._price_input_per_m = price_input_per_m
         self._price_output_per_m = price_output_per_m
+        self._tracer: Tracer = tracer or NoopTracer()
 
     def generate(
         self,
@@ -276,24 +279,81 @@ class GroundedGenerator:
         max_attempts = 1 + self._config.max_retries
 
         for attempt in range(1, max_attempts + 1):
-            gen_start = time.perf_counter()
-            response = self._llm.complete(
-                messages,
-                temperature=self._config.temperature,
-                max_tokens=self._config.max_tokens,
-                json_mode=True,
-            )
-            total_generate_ms += (time.perf_counter() - gen_start) * 1000.0
+            with self._tracer.start_generation(
+                "generate",
+                input=[{"role": m.role, "content": m.content} for m in messages],
+                metadata={
+                    "attempt": attempt,
+                    "temperature": self._config.temperature,
+                    "max_tokens": self._config.max_tokens,
+                    "context_chunk_count": len(retrieved_chunks),
+                },
+            ) as gen_span:
+                gen_start = time.perf_counter()
+                response = self._llm.complete(
+                    messages,
+                    temperature=self._config.temperature,
+                    max_tokens=self._config.max_tokens,
+                    json_mode=True,
+                )
+                attempt_generate_ms = (time.perf_counter() - gen_start) * 1000.0
+                attempt_in_cost = compute_cost_usd(
+                    response.prompt_tokens,
+                    0,
+                    price_input_per_m=self._price_input_per_m,
+                    price_output_per_m=0.0,
+                )
+                attempt_out_cost = compute_cost_usd(
+                    0,
+                    response.completion_tokens,
+                    price_input_per_m=0.0,
+                    price_output_per_m=self._price_output_per_m,
+                )
+                gen_span.update(
+                    model=response.model or None,
+                    output=response.content,
+                    usage_details={
+                        "input": response.prompt_tokens,
+                        "output": response.completion_tokens,
+                        "total": response.prompt_tokens + response.completion_tokens,
+                    },
+                    cost_details={
+                        "input": attempt_in_cost,
+                        "output": attempt_out_cost,
+                        "total": attempt_in_cost + attempt_out_cost,
+                    },
+                    metadata={"attempt": attempt, "latency_ms": round(attempt_generate_ms, 3)},
+                )
+            total_generate_ms += attempt_generate_ms
             total_prompt_tokens += response.prompt_tokens
             total_completion_tokens += response.completion_tokens
 
-            val_start = time.perf_counter()
-            payload, errors = parse_llm_json(response.content)
-            validation: ValidationResult | None = None
-            if payload is not None:
-                validation = validate_generation(payload, retrieved_chunks, self._config)
-                errors = validation.errors
-            total_validate_ms += (time.perf_counter() - val_start) * 1000.0
+            with self._tracer.start_span(
+                "validate_citations",
+                input={
+                    "attempt": attempt,
+                    "allowed_chunk_ids": allowed_ids,
+                },
+            ) as val_span:
+                val_start = time.perf_counter()
+                payload, errors = parse_llm_json(response.content)
+                validation: ValidationResult | None = None
+                if payload is not None:
+                    validation = validate_generation(payload, retrieved_chunks, self._config)
+                    errors = validation.errors
+                attempt_validate_ms = (time.perf_counter() - val_start) * 1000.0
+                val_span.update(
+                    output={
+                        "valid": validation.valid if validation is not None else False,
+                        "refused": validation.refused if validation is not None else False,
+                        "citation_count": (
+                            len(validation.citations) if validation is not None else 0
+                        ),
+                        "errors": errors,
+                    },
+                    metadata={"attempt": attempt, "latency_ms": round(attempt_validate_ms, 3)},
+                )
+            total_validate_ms += attempt_validate_ms
 
             usage = TokenUsage(
                 prompt_tokens=total_prompt_tokens,

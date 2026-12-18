@@ -19,6 +19,7 @@ from askdocs.evals.metrics import (
 )
 from askdocs.generation.citations import GroundedGenerator
 from askdocs.generation.llm import LLMClient, OpenAILLMClient
+from askdocs.obs.tracing import NoopTracer, Tracer, build_tracer
 from askdocs.retrieval.fusion import RetrievedChunk
 from askdocs.retrieval.pipeline import (
     RetrievalMode,
@@ -200,6 +201,8 @@ def run_generation_eval(
     *,
     pipeline: RetrievalPipeline | None = None,
     llm_client: LLMClient | None = None,
+    tracer: Tracer | None = None,
+    enable_tracing: bool = False,
     top_k: int | None = None,
 ) -> GenerationEvalSummary:
     """Run grounded generation + citation enforcement across all golden questions."""
@@ -208,10 +211,20 @@ def run_generation_eval(
         raise ValueError("top_k must be positive")
     items = load_golden_dataset(Path(settings.eval.golden_path))
 
+    owned_tracer: Tracer | None = None
+    active_tracer: Tracer = tracer or NoopTracer()
+    if tracer is None and enable_tracing:
+        owned_tracer = build_tracer(settings)
+        active_tracer = owned_tracer
+
     owned_client = None
     active_pipeline = pipeline
     if active_pipeline is None:
-        active_pipeline, owned_client = build_retrieval_pipeline(settings, enable_reranker=True)
+        active_pipeline, owned_client = build_retrieval_pipeline(
+            settings,
+            enable_reranker=True,
+            tracer=active_tracer,
+        )
 
     active_llm = llm_client or OpenAILLMClient.from_settings(settings)
     generator = GroundedGenerator(
@@ -219,6 +232,7 @@ def run_generation_eval(
         config=settings.generation,
         price_input_per_m=settings.llm_price_input_per_m,
         price_output_per_m=settings.llm_price_output_per_m,
+        tracer=active_tracer,
     )
 
     try:
@@ -226,9 +240,26 @@ def run_generation_eval(
         retrieved_by_id: dict[str, list[RetrievedChunk]] = {}
         for item in items:
             started = time.perf_counter()
-            retrieval = active_pipeline.retrieve(item.question, mode="hybrid+rerank", top_k=k)
-            generation = generator.generate(item.question, retrieval.chunks)
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            with active_tracer.start_trace(
+                "eval_ask",
+                input={"id": item.id, "question": item.question, "top_k": k},
+                metadata={"eval_mode": "generation", "answerable": item.answerable},
+            ) as root_span:
+                trace_id = root_span.trace_id
+                retrieval = active_pipeline.retrieve(item.question, mode="hybrid+rerank", top_k=k)
+                generation = generator.generate(item.question, retrieval.chunks)
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                root_span.update(
+                    output={
+                        "refused": generation.refused,
+                        "refusal_reason": generation.refusal_reason,
+                        "citation_count": len(generation.citations),
+                    },
+                    metadata={
+                        "latency_ms": round(elapsed_ms, 3),
+                        "cost_usd": generation.usage.cost_usd,
+                    },
+                )
             retrieved_by_id[item.id] = list(retrieval.chunks)
             rows.append(
                 QuestionGenerationResult(
@@ -240,22 +271,53 @@ def run_generation_eval(
                     citations=generation.citations,
                     citations_valid=True,
                     latency_ms=elapsed_ms,
+                    stage_latencies=StageLatencies(
+                        bm25_ms=retrieval.bm25_ms,
+                        dense_ms=retrieval.dense_ms,
+                        fuse_ms=retrieval.fuse_ms,
+                        rerank_ms=retrieval.rerank_ms,
+                        generate_ms=generation.generate_ms,
+                        validate_ms=generation.validate_ms,
+                        total_ms=elapsed_ms,
+                    ),
+                    trace_id=trace_id,
                     usage=generation.usage,
                 )
             )
-        return evaluate_generation_results(
+        summary = evaluate_generation_results(
             rows,
             retrieved_by_id=retrieved_by_id,
             config=settings.generation,
         )
+        if enable_tracing or tracer is not None:
+            for row in summary.per_question:
+                if not row.trace_id:
+                    continue
+                active_tracer.score_trace(
+                    row.trace_id,
+                    name="citation_valid",
+                    value=1.0 if row.citations_valid else 0.0,
+                )
+                if not row.answerable:
+                    active_tracer.score_trace(
+                        row.trace_id,
+                        name="refusal_correct",
+                        value=1.0 if row.refused else 0.0,
+                    )
+            active_tracer.flush()
+        return summary
     finally:
+        if owned_tracer is not None:
+            owned_tracer.shutdown()
         if owned_client is not None:
             owned_client.close()
 
 
 def format_generation_summary(summary: GenerationEvalSummary) -> str:
-    """Format M4 generation, citation validity, refusal accuracy, and latency summary."""
+    """Format M4/M5 generation, citation validity, refusal accuracy, latency, and cost summary."""
     total_q = summary.num_answerable + summary.num_unanswerable
+    p50_st = summary.p50_stage_ms
+    p95_st = summary.p95_stage_ms
     lines = [
         f"eval-generation ({total_q} questions: {summary.num_answerable} answerable, "
         f"{summary.num_unanswerable} unanswerable)",
@@ -269,10 +331,17 @@ def format_generation_summary(summary: GenerationEvalSummary) -> str:
         f"  Refusals by reason:       {summary.refusals_by_reason}",
         f"  Latency mean / p50 / p95: {summary.mean_latency_ms:.1f} ms / "
         f"{summary.p50_latency_ms:.1f} ms / {summary.p95_latency_ms:.1f} ms",
+        f"  Stage p50 / p95 (ms):     "
+        f"bm25 {p50_st.bm25_ms:.1f}/{p95_st.bm25_ms:.1f}, "
+        f"dense {p50_st.dense_ms:.1f}/{p95_st.dense_ms:.1f}, "
+        f"fuse {p50_st.fuse_ms:.2f}/{p95_st.fuse_ms:.2f}, "
+        f"rerank {p50_st.rerank_ms:.1f}/{p95_st.rerank_ms:.1f}, "
+        f"generate {p50_st.generate_ms:.1f}/{p95_st.generate_ms:.1f}, "
+        f"validate {p50_st.validate_ms:.2f}/{p95_st.validate_ms:.2f}",
         f"  Tokens (in / out):        {summary.total_prompt_tokens} / "
         f"{summary.total_completion_tokens}",
-        f"  Cost (total / mean):      ${summary.total_cost_usd:.5f} / "
-        f"${summary.mean_cost_usd:.5f}",
+        f"  Cost total/mean/p50/p95:  ${summary.total_cost_usd:.5f} / "
+        f"${summary.mean_cost_usd:.5f} / ${summary.p50_cost_usd:.5f} / ${summary.p95_cost_usd:.5f}",
     ]
     false_refusals = [r.id for r in summary.per_question if r.answerable and r.refused]
     missed_refusals = [r.id for r in summary.per_question if not r.answerable and not r.refused]
@@ -311,6 +380,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Output the comparison table as GitHub-Flavored Markdown.",
     )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Send Langfuse traces and deterministic eval scores during --mode generation.",
+    )
     return parser.parse_args(argv)
 
 
@@ -323,7 +397,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     settings = Settings()
     if args.mode == "generation":
-        gen_summary = run_generation_eval(settings, top_k=args.k)
+        gen_summary = run_generation_eval(
+            settings,
+            top_k=args.k,
+            enable_tracing=bool(args.trace),
+        )
         print(format_generation_summary(gen_summary))
         return 0
 
