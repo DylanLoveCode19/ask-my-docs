@@ -35,8 +35,17 @@ reports/           # eval outputs (gitignored except baseline.json)
   environment overrides (nested keys use `__`). Run from the repository root.
   Credentials may be empty for offline checks; service clients and threshold
   loading are deferred to the milestones that use them. See `DEVELOPMENT.md`.
-- **Chunking:** split markdown by headings first, then by token budget with overlap.
-  Each chunk keeps `doc`, `heading_path`, `chunk_id` (stable hash of doc + offset).
+- **Chunking:** split markdown by headings first (preserving CommonMark code fences
+  and stripping YAML frontmatter and trailing heading anchors from `heading_path`),
+  then by token budget with exact token overlap using an offline regex span tokenizer.
+  Each chunk keeps `doc`, `source`, `heading_path`, verbatim `text` (`content[start_char:end_char]`),
+  `start_char`, `end_char`, `token_count`, and `chunk_id` (16-char SHA-256 prefix of `doc:start_char`).
+- **Indexing (M1):** dense vectors (`BAAI/bge-small-en-v1.5` via `fastembed` behind an
+  `Embedder` protocol) and sparse BM25 (`bm25s`, saved with chunk payloads under
+  `data/index/bm25/`) index `heading_path + text` while storing verbatim `text` for
+  citation checks. Qdrant point IDs map deterministically via `uuid5(NAMESPACE_URL, chunk_id)`
+  while keeping the short `chunk_id` in the payload. `data/index/manifest.json` records
+  corpus/chunk counts and indexing config.
 - **Why RRF:** needs no score normalisation between BM25 and cosine. ~20 lines, unit-tested.
 - **Local models = near-zero marginal cost.** Only the generator and the Ragas judge call an API.
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.

@@ -45,6 +45,30 @@ class RetrievalConfig(BaseModel):
     rrf_k: int = Field(gt=0)
 
 
+class CorpusSourceConfig(BaseModel):
+    """Pinned upstream documentation source definition."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    repo: str = Field(min_length=1)
+    commit: str = Field(min_length=7)
+    upstream_root: str = Field(min_length=1)
+    manifest: str = Field(min_length=1)
+    local_root: str = Field(min_length=1)
+
+
+class IngestConfig(BaseModel):
+    """Corpus paths, indexing targets, and pinned source metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+    corpus_dir: str = Field(min_length=1)
+    index_dir: str = Field(min_length=1)
+    qdrant_collection: str = Field(min_length=1)
+    embedding_batch_size: int = Field(gt=0)
+    qdrant_upsert_batch_size: int = Field(gt=0)
+    sources: list[CorpusSourceConfig] = Field(min_length=1)
+
+
 class Settings(BaseSettings):
     """Runtime settings; instantiate from the repository working directory."""
 
@@ -60,6 +84,7 @@ class Settings(BaseSettings):
     models: ModelConfig
     chunking: ChunkingConfig
     retrieval: RetrievalConfig
+    ingest: IngestConfig
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""

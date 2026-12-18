@@ -1,9 +1,9 @@
 # Development
 
 M0 provides the installable package, validated configuration, an empty FastAPI
-application, offline smoke tests, and PR lint/test automation. Modules for later
-milestones contain only placeholders; ingestion, retrieval, generation, and
-evaluation are not implemented yet.
+application, offline smoke tests, and PR lint/test automation. M1 adds pinned corpus
+sync/loading, heading-aware chunking with stable IDs, and dual Qdrant + BM25s indexing.
+Retrieval, generation, and evaluation remain reserved for later milestones.
 
 ## Setup and checks
 
@@ -33,9 +33,14 @@ uv run pytest -q
 ```
 
 `make run` starts the scaffold on port 8000 with Swagger at `/docs`. `/ask`,
-`/ingest`, and `/health` are not implemented in M0. `make up` requires Docker
-Compose and starts Qdrant with a persistent named volume. `make ingest`,
-`make eval-fast`, and `make eval-full` are reserved for later milestones.
+`/ingest`, and `/health` are not implemented yet. `make up` requires Docker Compose
+and starts Qdrant with a persistent named volume. `make ingest` runs
+`uv run python -m askdocs.ingest` against the local pinned corpus in `data/corpus/`,
+rebuilding the Qdrant collection (`askdocs_chunks`) and `data/index/bm25/` plus
+`data/index/manifest.json` and printing file/chunk counts. Pass `--sync` (or
+`--sync-only`) to re-download the pinned upstream commits from GitHub and regenerate
+`data/corpus/SOURCES.md`. `make eval-fast` and `make eval-full` are reserved for
+later milestones.
 
 ## Configuration
 
@@ -59,6 +64,8 @@ M0 does not alter or load it. The golden dataset is also unchanged.
 - FastAPI and Uvicorn provide the ASGI application and local server.
 - Pydantic v2 and pydantic-settings with YAML support validate config and load
   `.env`, environment variables, and YAML.
+- `qdrant-client`, `bm25s`, and `fastembed` power M1 dense vector indexing, on-disk
+  sparse BM25 indexing, and lightweight ONNX local embeddings (`BAAI/bge-small-en-v1.5`).
 - Hatchling builds the `src/askdocs` package for editable installs and wheels.
 - pytest, Ruff, and mypy provide offline tests, linting, and strict type checking.
 

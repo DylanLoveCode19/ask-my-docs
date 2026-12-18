@@ -39,6 +39,8 @@ def test_defaults_load_without_credentials() -> None:
     assert settings.models.reranker
     assert settings.chunking.size_tokens > settings.chunking.overlap_tokens
     assert settings.retrieval.top_k > 0
+    assert settings.ingest.qdrant_collection
+    assert len(settings.ingest.sources) == 2
     assert settings.llm_api_key.get_secret_value() == ""
     assert settings.llm_model == ""
 
@@ -79,5 +81,11 @@ def test_invalid_retrieval_count_is_rejected(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_negative_price_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_PRICE_INPUT_PER_M", "-1")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_invalid_ingest_batch_size_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INGEST__EMBEDDING_BATCH_SIZE", "0")
     with pytest.raises(ValidationError):
         Settings()

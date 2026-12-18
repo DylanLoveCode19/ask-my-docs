@@ -8,9 +8,12 @@ version = "0.1.0"
 description = "A cited RAG service for the Langfuse and Ragas documentation."
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "bm25s>=0.3.17",
     "fastapi>=0.115,<1",
+    "fastembed>=0.10.0",
     "pydantic>=2.10,<3",
     "pydantic-settings[yaml]>=2.8,<3",
+    "qdrant-client>=1.20.1",
     "uvicorn>=0.34,<1",
 ]
 
@@ -44,3 +47,7 @@ plugins = ["pydantic.mypy"]
 [tool.pydantic-mypy]
 init_forbid_extra = true
 warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["bm25s", "bm25s.*", "yaml"]
+ignore_missing_imports = true
