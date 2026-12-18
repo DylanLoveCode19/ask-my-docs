@@ -4,8 +4,10 @@ M0 provides the installable package, validated configuration, an empty FastAPI
 application, offline smoke tests, and PR lint/test automation. M1 adds pinned corpus
 sync/loading, heading-aware chunking with stable IDs, and dual Qdrant + BM25s indexing.
 M2 adds BM25 + Qdrant dense retrievers, RRF hybrid fusion, and deterministic `eval-fast`
-v0 retrieval metrics. Reranking, generation, tracing, and full Ragas evaluation remain
-reserved for later milestones.
+retrieval metrics. M3 adds local ONNX cross-encoder reranking (`BAAI/bge-reranker-base`
+via `fastembed`), per-stage latency tracking, and before/after reporting in
+`docs/RESULTS.md`. Generation, tracing, and full Ragas evaluation remain reserved for
+later milestones.
 
 ## Setup and checks
 
@@ -43,8 +45,10 @@ rebuilding the Qdrant collection (`askdocs_chunks`) and `data/index/bm25/` plus
 `--sync-only`) to re-download the pinned upstream commits from GitHub and regenerate
 `data/corpus/SOURCES.md`. `make eval-fast` runs `uv run python -m askdocs.evals.run_eval --mode fast`
 against the local BM25 index and running Qdrant instance to report `hit@1`, `hit@3`,
-`hit@5`, `MRR@5`, and retrieval latency for `bm25`, `dense`, and `hybrid` with zero LLM
-calls. `make eval-full` is reserved for M6.
+`hit@5`, `MRR@5`, per-stage latencies (`bm25`, `dense`, `fuse`, `rerank`, `total`, `p50`,
+`p95`), and before/after rerank deltas for `bm25`, `dense`, `hybrid`, and `hybrid+rerank`
+with zero LLM calls (pass `--markdown` for a GitHub-Flavored Markdown table; see
+`docs/RESULTS.md`). `make eval-full` is reserved for M6.
 
 ## Configuration
 

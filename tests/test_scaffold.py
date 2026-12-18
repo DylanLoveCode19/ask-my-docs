@@ -90,3 +90,9 @@ def test_invalid_ingest_batch_size_is_rejected(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("INGEST__EMBEDDING_BATCH_SIZE", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_invalid_rerank_batch_size_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RETRIEVAL__RERANK_BATCH_SIZE", "0")
+    with pytest.raises(ValidationError):
+        Settings()

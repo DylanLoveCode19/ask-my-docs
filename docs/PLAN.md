@@ -70,9 +70,30 @@ BM25-only #3 hit, placing `semantic_similarity.md` at **rank #8**—still inside
 pending and requires a separate request.
 
 ## M3 Rerank
-- [ ] Cross-encoder reranker behind an interface (fake in tests)
-- [ ] Add rerank stage to `eval-fast`; report before/after table
+- [x] Cross-encoder reranker behind an interface (fake in tests)
+- [x] Add rerank stage to `eval-fast`; report before/after table
 - Acceptance: results table in `docs/RESULTS.md` (bm25, dense, hybrid, hybrid+rerank), including per-stage latency
+
+**M3 acceptance complete (2026-12-18).** Implemented `Reranker` protocol, `rerank_by_scores`,
+and `FastEmbedReranker` (`BAAI/bge-reranker-base` ONNX via existing `fastembed` dependency,
+zero new packages), integrated `"hybrid+rerank"` with `rerank_ms` into `RetrievalPipeline`,
+extended `eval-fast` with per-stage latencies and before/after delta reporting, and published
+`docs/RESULTS.md` on branch `feat/m3-rerank`. `make lint` (ruff + strict mypy across 28
+files) and `make test` (50 offline unit tests using fake embedder and fake reranker) passed.
+
+Live `make eval-fast` on the 30 answerable questions in `data/eval/golden.jsonl` (k=5,
+zero LLM calls; full breakdown and analysis in `docs/RESULTS.md`):
+
+| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@5 | BM25 ms | Dense ms | Fuse ms | Rerank ms | Total ms | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bm25` | 0.733 | 0.900 | 1.000 | 0.834 | 0.1 | 0.0 | 0.00 | 0.0 | 0.1 | 0.1 | 0.2 |
+| `dense` | 0.867 | 0.967 | 0.967 | 0.917 | 0.0 | 7.9 | 0.00 | 0.0 | 7.9 | 6.6 | 13.1 |
+| `hybrid` | 0.900 | 0.967 | 0.967 | 0.933 | 0.4 | 7.3 | 0.07 | 0.0 | 7.9 | 7.7 | 9.9 |
+| `hybrid+rerank` | 0.867 | 1.000 | 1.000 | 0.922 | 0.7 | 36.3 | 0.08 | 2121.9 | 2163.7 | 2122.2 | 2655.6 |
+
+Cross-encoder reranking promoted `q023` (`semantic_similarity.md`) from RRF rank #8 to #3,
+lifting both `Hit@3` and `Hit@5` to **1.000 (30/30)** with zero misses at k=5. M4 remains
+pending and requires a separate request.
 
 ## M4 Generation + citation enforcement
 - [ ] Prompt that outputs JSON `{answer, citations[]}` using only provided chunk ids

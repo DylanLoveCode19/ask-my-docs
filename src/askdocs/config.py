@@ -35,7 +35,7 @@ class ChunkingConfig(BaseModel):
 
 
 class RetrievalConfig(BaseModel):
-    """Candidate counts and the reciprocal rank fusion constant."""
+    """Candidate counts, RRF constant, and reranker batch sizing."""
 
     model_config = ConfigDict(extra="forbid")
     bm25_top_n: int = Field(gt=0)
@@ -43,6 +43,7 @@ class RetrievalConfig(BaseModel):
     fusion_top_m: int = Field(gt=0)
     top_k: int = Field(gt=0)
     rrf_k: int = Field(gt=0)
+    rerank_batch_size: int = Field(default=32, gt=0)
 
 
 class CorpusSourceConfig(BaseModel):

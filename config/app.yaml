@@ -13,6 +13,7 @@ retrieval:
   fusion_top_m: 20
   top_k: 5
   rrf_k: 60
+  rerank_batch_size: 32
 
 ingest:
   corpus_dir: data/corpus

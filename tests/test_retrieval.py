@@ -186,3 +186,94 @@ def test_hybrid_combines_complementary_retrievers() -> None:
 
     result = pipeline.retrieve("any query", mode="hybrid")
     assert [c.chunk.doc for c in result.chunks] == ["langfuse/sampling.mdx"]
+    assert result.rerank_ms == 0.0
+
+
+def test_hybrid_rerank_promotes_candidate_from_fusion_pool() -> None:
+    """Reranker receives fusion_top_m RRF candidates and promotes a deep match into top_k."""
+    docs = _sample_documents()
+    chunks = chunk_documents(docs, ChunkingConfig(size_tokens=128, overlap_tokens=16))
+
+    class StubRetriever:
+        def __init__(self, results: list[RetrievedChunk]) -> None:
+            self._results = results
+
+        def retrieve(self, query: str, top_n: int) -> list[RetrievedChunk]:
+            return self._results[:top_n]
+
+    seen_candidate_counts: list[int] = []
+
+    class FakeReranker:
+        def rerank(
+            self,
+            query: str,
+            candidates: Sequence[RetrievedChunk],
+            *,
+            top_k: int | None = None,
+        ) -> list[RetrievedChunk]:
+            seen_candidate_counts.append(len(candidates))
+            scored = [
+                RetrievedChunk(
+                    chunk=item.chunk,
+                    score=10.0 if item.chunk.doc == "langfuse/masking.mdx" else 0.1,
+                    source_stage="rerank",
+                )
+                for item in candidates
+            ]
+            scored.sort(key=lambda item: -item.score)
+            return scored if top_k is None else scored[:top_k]
+
+    # Put masking.mdx at the bottom of RRF (rank #4), outside top_k=1.
+    bm25_stub = StubRetriever(
+        [
+            RetrievedChunk(chunk=chunks[0], score=9.0, source_stage="bm25"),
+            RetrievedChunk(chunk=chunks[1], score=8.0, source_stage="bm25"),
+            RetrievedChunk(chunk=chunks[2], score=7.0, source_stage="bm25"),
+            RetrievedChunk(chunk=chunks[3], score=1.0, source_stage="bm25"),
+        ]
+    )
+    dense_stub = StubRetriever(
+        [
+            RetrievedChunk(chunk=chunks[0], score=0.95, source_stage="dense"),
+            RetrievedChunk(chunk=chunks[1], score=0.90, source_stage="dense"),
+            RetrievedChunk(chunk=chunks[2], score=0.85, source_stage="dense"),
+        ]
+    )
+
+    pipeline = RetrievalPipeline(
+        bm25_retriever=bm25_stub,
+        dense_retriever=dense_stub,
+        config=RetrievalConfig(bm25_top_n=4, dense_top_n=4, fusion_top_m=4, top_k=1, rrf_k=60),
+        reranker=FakeReranker(),
+    )
+
+    hybrid_res = pipeline.retrieve("redact sensitive attributes", mode="hybrid")
+    assert [c.chunk.doc for c in hybrid_res.chunks] == ["langfuse/caching.mdx"]
+    assert hybrid_res.rerank_ms == 0.0
+    assert seen_candidate_counts == []
+
+    rerank_res = pipeline.retrieve("redact sensitive attributes", mode="hybrid+rerank")
+    assert rerank_res.mode == "hybrid+rerank"
+    assert seen_candidate_counts == [4]
+    assert [c.chunk.doc for c in rerank_res.chunks] == ["langfuse/masking.mdx"]
+    assert rerank_res.chunks[0].source_stage == "rerank"
+    assert rerank_res.rerank_ms >= 0.0
+    assert rerank_res.total_ms >= 0.0
+
+
+def test_hybrid_rerank_without_reranker_raises_clear_error() -> None:
+    docs = _sample_documents()
+    chunks = chunk_documents(docs, ChunkingConfig(size_tokens=128, overlap_tokens=16))
+
+    class StubRetriever:
+        def retrieve(self, query: str, top_n: int) -> list[RetrievedChunk]:
+            return [RetrievedChunk(chunk=chunks[0], score=1.0, source_stage="bm25")][:top_n]
+
+    pipeline = RetrievalPipeline(
+        bm25_retriever=StubRetriever(),
+        dense_retriever=StubRetriever(),
+        config=RetrievalConfig(bm25_top_n=5, dense_top_n=5, fusion_top_m=5, top_k=1, rrf_k=60),
+    )
+
+    with pytest.raises(ValueError, match="Reranker"):
+        pipeline.retrieve("any query", mode="hybrid+rerank")

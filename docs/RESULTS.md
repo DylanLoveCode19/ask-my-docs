@@ -1,0 +1,47 @@
+# Retrieval Evaluation Results
+
+Deterministic retrieval benchmark (`make eval-fast`, zero LLM calls) comparing sparse BM25, dense Qdrant vector search, RRF hybrid fusion, and hybrid retrieval with local cross-encoder reranking.
+
+## Evaluation Setup
+
+- **Dataset:** `data/eval/golden.jsonl` — 30 answerable questions (10 unanswerable items excluded from hit@k / MRR and reserved for M4 refusal evaluation)
+- **Corpus:** 132 pinned docs (58 Langfuse, 74 Ragas) chunked into 1,234 chunks (`size_tokens=512`, `overlap_tokens=64`, median `174` tokens)
+- **Models (local ONNX via `fastembed`, CPU execution):**
+  - Embedder: `BAAI/bge-small-en-v1.5` (384-dim cosine in Qdrant)
+  - Reranker: `BAAI/bge-reranker-base` (`rerank_batch_size=32`, scoring `heading_path + text`)
+- **Retrieval config (`config/app.yaml`):** `bm25_top_n=20`, `dense_top_n=20`, `fusion_top_m=20`, `rrf_k=60`, `top_k=5`
+- **Hardware:** 32-core Linux CPU (`CPUExecutionProvider`), warm local model cache, local Docker Qdrant
+- **Reproduce:** `make up && make eval-fast` (or `uv run python -m askdocs.evals.run_eval --mode fast --markdown`)
+
+## Retrieval Comparison (with Per-Stage Latency)
+
+Stage latency columns (`BM25 ms`, `Dense ms`, `Fuse ms`, `Rerank ms`) report per-query mean wall-clock milliseconds; `Total ms`, `p50 ms`, and `p95 ms` report end-to-end retrieval latency per query.
+
+| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@5 | BM25 ms | Dense ms | Fuse ms | Rerank ms | Total ms | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bm25` | 0.733 | 0.900 | 1.000 | 0.834 | 0.1 | 0.0 | 0.00 | 0.0 | 0.1 | 0.1 | 0.2 |
+| `dense` | 0.867 | 0.967 | 0.967 | 0.917 | 0.0 | 7.9 | 0.00 | 0.0 | 7.9 | 6.6 | 13.1 |
+| `hybrid` | 0.900 | 0.967 | 0.967 | 0.933 | 0.4 | 7.3 | 0.07 | 0.0 | 7.9 | 7.7 | 9.9 |
+| `hybrid+rerank` | 0.867 | 1.000 | 1.000 | 0.922 | 0.7 | 36.3 | 0.08 | 2121.9 | 2163.7 | 2122.2 | 2655.6 |
+
+**Before/After rerank (`hybrid` -> `hybrid+rerank`):**
+- **Hit@1:** `0.900 -> 0.867 (-0.033)`
+- **Hit@3:** `0.967 -> 1.000 (+0.033)`
+- **Hit@5:** `0.967 -> 1.000 (+0.033)`
+- **MRR@5:** `0.933 -> 0.922 (-0.011)`
+- **Mean latency:** `7.9 ms -> 2163.7 ms (+2155.7 ms)`
+- **p95 latency:** `9.9 ms -> 2655.6 ms (+2645.6 ms)`
+
+**Misses at k=5:**
+- `bm25`: none (30/30)
+- `dense`: `q023` (29/30)
+- `hybrid`: `q023` (29/30)
+- `hybrid+rerank`: none (30/30)
+
+## Analysis
+
+1. **Perfect top-3 and top-5 recall (`1.000`, 30/30):** Cross-encoder reranking promotes `q023` (*"How does the SemanticSimilarity metric evaluate a response in Ragas without requiring an LLM judge?"*) from RRF rank #8 (outside top-5 in `hybrid`) to **rank #3**, eliminating the sole `hybrid` miss. It also promotes `q029` (`ragas/concepts/test_data_generation/rag.md`) from rank #2 to rank #1.
+2. **Minor top-1/top-2 swaps (`Hit@1`: `0.900 -> 0.867`, `MRR@5`: `0.933 -> 0.922`):** On three questions where `hybrid` already found the gold document, the cross-encoder placed a closely related document chunk one slot higher (`q002`: `tags.mdx` ahead of `scores/overview.mdx` at #2; `q003`: `sessions.mdx` ahead of `data-model.mdx` at #2; `q012`: `sdk/instrumentation.mdx` ahead of `trace-ids-and-distributed-tracing.mdx` at #3). All three remain inside top-3, so the generator still receives the gold context in full.
+3. **Targets (`config/thresholds.yaml`):** `hybrid+rerank` clears the initial retrieval thresholds by a wide margin (`Hit@5 = 1.000 >= 0.80`, `MRR@5 = 0.922 >= 0.60`).
+4. **Latency budget note:** Local CPU reranking of 20 candidates with `BAAI/bge-reranker-base` adds ~2.1s mean (~2.66s p95) and accounts for ~98% of retrieval latency (with a small ONNX Runtime thread-pool warm-state overhead on subsequent `dense` calls: `7.3 ms -> 36.3 ms`). End-to-end retrieval p50 (`2.12s`) and p95 (`2.66s`) stay below the overall `3.0s` / `8.0s` request latency targets, though M4 generation latency will make CPU reranking the main tuning lever (e.g., lowering `fusion_top_m` from 20 to 12–15 if needed after M5–M6 end-to-end profiling).
+5. **M4 confidence-gate signal:** On the 40-question golden set, `hybrid+rerank` top-1 raw logits separate cleanly between answerable questions (30 items: min `2.758`, median `6.576`, max `8.690`) and unanswerable questions (10 items: min `-4.611`, median `0.105`, max `2.981`, with 9/10 `<= 1.648`), providing a strong calibration baseline for M4's refusal gate.

@@ -53,8 +53,15 @@ reports/           # eval outputs (gitignored except baseline.json)
   with `query_points`. `RetrievalPipeline` runs BM25 and dense concurrently via
   `ThreadPoolExecutor`, fuses with RRF (`k=60`, deterministic tie-breaking by
   `(-score, best_rank, chunk_id)`), and records per-stage latencies (`bm25_ms`, `dense_ms`,
-  `fuse_ms`, `total_ms`). `eval-fast` computes `hit@k` and chunk-rank `MRR@k` over
-  answerable golden items with zero LLM calls.
+  `fuse_ms`, `rerank_ms`, `total_ms`). `eval-fast` computes `hit@k`, chunk-rank `MRR@k`,
+  and per-stage latency aggregates over answerable golden items with zero LLM calls.
+- **Cross-encoder reranking (M3):** `Reranker` protocol abstracts reranking so tests swap
+  in deterministic fakes offline. `FastEmbedReranker` wraps `fastembed`'s ONNX
+  `TextCrossEncoder` (`BAAI/bge-reranker-base`, configured in `config/app.yaml` with
+  `retrieval.rerank_batch_size=32`), scoring `chunk.index_text()` (`heading_path + text`)
+  over the top `fusion_top_m` RRF candidates while preserving verbatim `chunk.text` for
+  M4 citation checks. Raw cross-encoder logits are stored on `RetrievedChunk.score`
+  (`source_stage="rerank"`) with deterministic tie-breaking preserving upstream RRF order.
 - **Local models = near-zero marginal cost.** Only the generator and the Ragas judge call an API.
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.
 - **Cost accounting:** price per 1M input/output tokens in `config/app.yaml`;
