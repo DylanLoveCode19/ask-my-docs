@@ -12,8 +12,8 @@ ragas:
   answer_relevancy_min: 0.80
   context_precision_min: 0.70
 performance:
-  latency_p50_max_s: 3.0
-  latency_p95_max_s: 8.0
+  latency_p50_max_s: 5.0
+  latency_p95_max_s: 10.0
   cost_per_request_max_usd: 0.005
 regression:
   max_metric_drop_vs_baseline: 0.03

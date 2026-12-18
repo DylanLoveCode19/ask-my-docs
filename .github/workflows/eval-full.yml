@@ -1,0 +1,151 @@
+name: Full Eval (Ragas)
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      max_samples:
+        description: "Optional cap on Ragas judged samples (defaults to config/app.yaml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  eval-full:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.label.name == 'full-eval'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      qdrant:
+        image: qdrant/qdrant:latest
+        ports:
+          - 6333:6333
+        options: >-
+          --health-cmd "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Verify LLM and judge secrets are configured
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+        run: |
+          if [ -z "$LLM_API_KEY" ] || [ -z "$JUDGE_API_KEY" ]; then
+            echo "LLM_API_KEY and JUDGE_API_KEY secrets are required for eval-full." >&2
+            exit 1
+          fi
+      - name: Cache local ONNX models
+        uses: actions/cache@v4
+        with:
+          path: /tmp/fastembed_cache
+          key: fastembed-${{ runner.os }}-${{ hashFiles('config/app.yaml') }}
+          restore-keys: |
+            fastembed-${{ runner.os }}-
+      - name: Restore eval LLM and Ragas judge cache
+        id: restore_eval_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/eval/.cache
+          key: eval-cache-${{ hashFiles('config/app.yaml', 'data/eval/golden.jsonl') }}-${{ github.run_id }}
+          restore-keys: |
+            eval-cache-${{ hashFiles('config/app.yaml', 'data/eval/golden.jsonl') }}-
+            eval-cache-
+      - name: Install locked dependencies
+        run: make setup
+      - name: Build BM25 and Qdrant indexes from pinned corpus
+        env:
+          QDRANT_URL: http://localhost:6333
+        run: make ingest
+      - name: Run full evaluation with Ragas and CI gate
+        env:
+          QDRANT_URL: http://localhost:6333
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_PRICE_INPUT_PER_M: ${{ secrets.LLM_PRICE_INPUT_PER_M || '0' }}
+          LLM_PRICE_OUTPUT_PER_M: ${{ secrets.LLM_PRICE_OUTPUT_PER_M || '0' }}
+          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_BASE_URL: ${{ secrets.LANGFUSE_BASE_URL }}
+          MAX_SAMPLES_INPUT: ${{ inputs.max_samples }}
+        run: |
+          if [ -n "$MAX_SAMPLES_INPUT" ]; then
+            uv run python -m askdocs.evals.run_eval --mode full --max-samples "$MAX_SAMPLES_INPUT"
+          else
+            make eval-full
+          fi
+      - name: Save eval LLM and Ragas judge cache
+        if: ${{ !cancelled() && steps.restore_eval_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: data/eval/.cache
+          key: eval-cache-${{ hashFiles('config/app.yaml', 'data/eval/golden.jsonl') }}-${{ github.run_id }}
+      - name: Publish job summary
+        if: always()
+        run: |
+          for f in reports/eval_*.md; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: Upload eval-full report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-full-report-${{ github.sha }}
+          path: |
+            reports/eval_*.json
+            reports/eval_*.md
+          if-no-files-found: warn
+      - name: Comment eval-full summary on PR
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            if (!fs.existsSync('reports')) return;
+            const files = fs.readdirSync('reports').filter((f) => f.startsWith('eval_') && f.endsWith('.md'));
+            if (!files.length) return;
+            const body = fs.readFileSync(path.join('reports', files[0]), 'utf8');
+            const marker = '<!-- askdocs-eval-full -->';
+            const fullBody = `${marker}\n${body}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: fullBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: fullBody,
+              });
+            }

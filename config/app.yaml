@@ -10,7 +10,7 @@ chunking:
 retrieval:
   bm25_top_n: 20
   dense_top_n: 20
-  fusion_top_m: 20
+  fusion_top_m: 10
   top_k: 5
   rrf_k: 60
   rerank_batch_size: 32
@@ -52,6 +52,13 @@ llm_price_output_per_m: 0.0
 
 eval:
   golden_path: data/eval/golden.jsonl
+  thresholds_path: config/thresholds.yaml
+  baseline_path: reports/baseline.json
+  reports_dir: reports
+  cache_dir: data/eval/.cache
+  ragas_max_samples: 30
+  judge_timeout_s: 60.0
+  judge_max_retries: 5
 
 observability:
   enabled: true

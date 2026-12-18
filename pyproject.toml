@@ -16,6 +16,7 @@ dependencies = [
     "pydantic>=2.10,<3",
     "pydantic-settings[yaml]>=2.8,<3",
     "qdrant-client>=1.20.1",
+    "ragas>=0.4,<1",
     "uvicorn>=0.34,<1",
 ]
 

@@ -18,4 +18,5 @@ reports/*
 !reports/.gitkeep
 !reports/baseline.json
 data/index/
+data/eval/.cache/
 .tmp/

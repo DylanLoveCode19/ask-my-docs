@@ -94,7 +94,18 @@ reports/           # eval outputs (gitignored except baseline.json)
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.
 - **Cost accounting:** price per 1M input/output tokens in `config/app.yaml`;
   `obs/cost.py` computes USD per request from reported usage.
+- **Eval & CI gating (M6):** `evals/report.py` loads `config/thresholds.yaml` (read-only)
+  and `reports/baseline.json`, evaluates absolute thresholds plus `max_metric_drop_vs_baseline`
+  regression checks, and writes `reports/eval_<sha>.json` and `reports/eval_<sha>.md`.
+  `evals/ragas_runner.py` wraps Ragas v0.4 (`Faithfulness`, `AnswerRelevancy`, `ContextPrecision`)
+  behind a swappable `RagasScorer` protocol using `ragas.llms.llm_factory` + `openai.AsyncOpenAI`
+  for the configured judge and a local `FastEmbedder` adapter (`BaseRagasEmbedding`) for zero-cost
+  relevancy embeddings, backed by an atomic JSON disk cache (`data/eval/.cache/`) keyed by
+  `(question, config_hash)` and a configurable `eval.ragas_max_samples` cap. GitHub Actions runs
+  `make eval-fast` (with a Qdrant service container and cached ONNX models) on every PR in
+  `.github/workflows/ci.yml`, and runs `make eval-full` nightly or on the `full-eval` PR label in
+  `.github/workflows/eval-full.yml`.
 - **Eval cost control:** `eval-fast` never calls an LLM. `eval-full` caches LLM and judge
   outputs on disk keyed by (question, config hash).
-- **Baseline file:** `reports/baseline.json` is committed after M6; CI compares
+- **Baseline file:** `reports/baseline.json` is committed in M6; CI compares
   against thresholds and also reports delta vs baseline.
