@@ -96,3 +96,14 @@ def test_invalid_rerank_batch_size_is_rejected(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("RETRIEVAL__RERANK_BATCH_SIZE", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_invalid_generation_config_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GENERATION__QUOTE_MATCH_THRESHOLD", "1.5")
+    with pytest.raises(ValidationError):
+        Settings()
+
+    monkeypatch.delenv("GENERATION__QUOTE_MATCH_THRESHOLD")
+    monkeypatch.setenv("GENERATION__MAX_TOKENS", "0")
+    with pytest.raises(ValidationError):
+        Settings()

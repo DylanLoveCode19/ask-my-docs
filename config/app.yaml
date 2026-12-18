@@ -15,6 +15,16 @@ retrieval:
   rrf_k: 60
   rerank_batch_size: 32
 
+generation:
+  temperature: 0.0
+  max_tokens: 1024
+  timeout_s: 30.0
+  api_max_retries: 5
+  max_retries: 1
+  min_rerank_score: 2.0
+  min_quote_chars: 12
+  quote_match_threshold: 0.90
+
 ingest:
   corpus_dir: data/corpus
   index_dir: data/index
