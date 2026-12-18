@@ -130,3 +130,9 @@ def test_invalid_observability_config_is_rejected(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("OBSERVABILITY__SAMPLE_RATE", "1.5")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_invalid_eval_config_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVAL__RAGAS_MAX_SAMPLES", "0")
+    with pytest.raises(ValidationError):
+        Settings()

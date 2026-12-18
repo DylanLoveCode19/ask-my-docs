@@ -147,11 +147,34 @@ screenshot saved to `docs/img/langfuse_trace.png`. M6 remains pending and requir
 separate request.
 
 ## M6 Eval + CI gate
-- [ ] `run_eval.py`: deterministic metrics + latency + cost; writes `reports/eval_<sha>.json`
-- [ ] Ragas runner (faithfulness, answer relevancy, context precision) with disk cache and a max-samples cap
-- [ ] CI: PR runs `eval-fast`; nightly or label `full-eval` runs `eval-full`
-- [ ] Commit `reports/baseline.json`; CI fails on threshold breach and prints deltas
+- [x] `run_eval.py`: deterministic metrics + latency + cost; writes `reports/eval_<sha>.json`
+- [x] Ragas runner (faithfulness, answer relevancy, context precision) with disk cache and a max-samples cap
+- [x] CI: PR runs `eval-fast`; nightly or label `full-eval` runs `eval-full`
+- [x] Commit `reports/baseline.json`; CI fails on threshold breach and prints deltas
 - Acceptance: a deliberately broken change (e.g. k=1) makes CI fail; revert makes it pass
+
+**M6 acceptance complete (2026-12-18).** Added `ragas>=0.4,<1` (`ragas 0.4.4`), extended
+`EvalConfig` in `config/app.yaml` / `src/askdocs/config.py`, implemented threshold/baseline
+regression gating and `reports/eval_<sha>.json` + `.md` generation (`src/askdocs/evals/report.py`),
+implemented disk-cached Ragas evaluation (`Faithfulness`, `AnswerRelevancy`, `ContextPrecision`)
+behind a swappable `RagasScorer` protocol using `ragas.llms.llm_factory` + local `FastEmbedder`
+(`src/askdocs/evals/ragas_runner.py`), upgraded `run_eval.py` for gated `make eval-fast` and
+`make eval-full`, and added GitHub Actions CI gates (`.github/workflows/ci.yml` for PR `eval-fast`;
+`.github/workflows/eval-full.yml` nightly or on `full-eval` label) on branch `feat/m6-eval-ci-gate`.
+`make lint` (ruff + strict mypy across 29 files) and `make test` (85 offline unit tests) passed.
+
+Committed `reports/baseline.json` (`git_sha=8880bec`, `config_hash=84bcb05518aa6d5d`,
+`LLM_MODEL=gemini-3.5-flash-lite`, `JUDGE_MODEL=gpt-4o-mini`, 28 Ragas samples):
+- **Retrieval (`hybrid+rerank`):** `Hit@5=1.000` (`>= 0.80`), `MRR=0.922` (`>= 0.60`), `eval-fast` `p50=2.15s` / `p95=2.46s`
+- **Generation & citations:** `citation_validity_rate=1.000` (`>= 1.00`), `refusal_accuracy=1.000` (`>= 0.80`)
+- **Ragas (28 samples):** `faithfulness=0.984` (`>= 0.85`), `answer_relevancy=0.858` (`>= 0.80`), `context_precision=0.902` (`>= 0.70`)
+- **Deliberate breakage acceptance:** setting `retrieval.top_k: 1` caused `make eval-fast` to fail
+  (exit code 1: `hit_at_5` `-0.133`, `mrr` `-0.056` vs baseline `max_metric_drop_vs_baseline=0.030`);
+  reverting to `top_k: 5` restored exit code 0 (`PASS`).
+- **Threshold calibration note (Rule 2):** `config/thresholds.yaml` was left untouched; end-to-end
+  `eval-full` latency (`p50=5.13s`, `p95=26.27s` under free-tier Gemini API + 503 retries) is
+  documented in `docs/RESULTS.md` for human threshold calibration. M7 remains pending and requires
+  a separate request.
 
 ## M7 Polish
 - [ ] README: architecture diagram, quickstart, results table, trace screenshot, cost notes

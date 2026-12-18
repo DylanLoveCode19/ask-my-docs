@@ -11,7 +11,9 @@ retry, a rerank confidence gate, token cost accounting, and the `POST /ask` + `G
 FastAPI endpoints. M5 adds Langfuse v5 OpenTelemetry tracing with per-stage spans
 (`retrieve_bm25`, `retrieve_dense`, `fuse`, `rerank`, `generate`, `validate_citations`),
 structured per-request latency and cost logging, and per-stage p50/p95 eval metrics.
-Full Ragas evaluation and CI gating remain reserved for M6.
+M6 adds threshold + baseline regression gating (`evals/report.py`), disk-cached Ragas v0.4
+evaluation (`evals/ragas_runner.py`), committed `reports/baseline.json`, and GitHub Actions
+CI gates (`ci.yml` for `eval-fast` on every PR; `eval-full.yml` nightly or on label `full-eval`).
 
 ## Setup and checks
 
@@ -56,7 +58,12 @@ with zero LLM calls (pass `--markdown` for a GitHub-Flavored Markdown table; see
 `docs/RESULTS.md`). Run `uv run python -m askdocs.evals.run_eval --mode generation` to
 evaluate M4/M5 citation validity, refusal accuracy, per-stage p50/p95 latencies, and cost
 across all 40 golden questions using your configured `.env` LLM endpoint (pass `--trace` to
-also send Langfuse traces and deterministic eval scores). `make eval-full` is reserved for M6.
+also send Langfuse traces and deterministic eval scores). `make eval-full` runs the complete
+retrieval + cached generation + cached Ragas judge suite (`--max-samples` caps judge calls,
+`--no-cache` bypasses `data/eval/.cache/`, `--write-baseline` refreshes `reports/baseline.json`),
+writes `reports/eval_<sha>.json` and `reports/eval_<sha>.md`, and exits non-zero on any threshold
+or baseline regression breach. Both `make eval-fast` and `make eval-full` gate against
+`config/thresholds.yaml` and `reports/baseline.json`.
 
 ## Configuration
 
@@ -89,6 +96,9 @@ M0 does not alter or load it. The golden dataset is also unchanged.
 - `langfuse` (v5 OpenTelemetry-native SDK) powers M5 Langfuse Cloud tracing, generation
   token/cost telemetry, and trace scoring; offline tests and unconfigured runs swap in
   `NoopTracer` automatically with zero network calls.
+- `ragas` (`>=0.4,<1`) powers M6 LLM-judged evaluation (`Faithfulness`, `AnswerRelevancy`,
+  `ContextPrecision`) using `ragas.llms.llm_factory` with our OpenAI-compatible judge and a
+  local `FastEmbedder` embedding adapter; offline unit tests swap in a fake `RagasScorer`.
 - Hatchling builds the `src/askdocs` package for editable installs and wheels.
 - pytest, Ruff, and mypy provide offline tests, linting, and strict type checking.
 

@@ -85,10 +85,17 @@ class IngestConfig(BaseModel):
 
 
 class EvalConfig(BaseModel):
-    """Evaluation dataset paths."""
+    """Evaluation dataset paths, disk cache, and Ragas judge controls."""
 
     model_config = ConfigDict(extra="forbid")
     golden_path: str = Field(min_length=1)
+    thresholds_path: str = Field(default="config/thresholds.yaml", min_length=1)
+    baseline_path: str = Field(default="reports/baseline.json", min_length=1)
+    reports_dir: str = Field(default="reports", min_length=1)
+    cache_dir: str = Field(default="data/eval/.cache", min_length=1)
+    ragas_max_samples: int = Field(default=30, gt=0)
+    judge_timeout_s: float = Field(default=60.0, gt=0.0)
+    judge_max_retries: int = Field(default=5, ge=0)
 
 
 class ObservabilityConfig(BaseModel):

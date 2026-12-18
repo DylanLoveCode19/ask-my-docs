@@ -70,3 +70,28 @@ End-to-end grounded generation evaluation (`uv run python -m askdocs.evals.run_e
 2. **Perfect refusal accuracy (`1.000`, 10/10):** 9 of 10 unanswerable questions were blocked at the rerank confidence gate (`min_rerank_score=2.0`) with zero LLM calls, and the 1 remaining unanswerable question (`u002`) was explicitly refused by the LLM (`llm_refused`).
 3. **Conservative behavior on multi-part queries:** Two answerable multi-part questions (`q001`, `q030`, where `q030` spans two docs) were conservatively refused by the LLM rather than guessing when a sub-detail fell outside the top-5 chunks.
 4. **Latency observation for M5–M6:** End-to-end p50 (`3.70s`) and p95 (`8.48s`) sit slightly above the initial `3.0s` / `8.0s` targets because local CPU cross-encoder reranking of 20 candidates consumes ~2.1s before the LLM round-trip (~1.6–2.2s). M5 Langfuse span tracing will break this down per request, and M6 can evaluate lowering `fusion_top_m` (e.g., 20 → 12) if needed without touching thresholds.
+
+---
+
+## M6 Full Evaluation Baseline (Ragas + CI Gate)
+
+Full end-to-end evaluation (`uv run python -m askdocs.evals.run_eval --mode full --write-baseline`) recorded in `reports/baseline.json` (`git_sha=8880bec`, `config_hash=84bcb05518aa6d5d`, `k=5`) using `LLM_MODEL=gemini-3.5-flash-lite`, `JUDGE_MODEL=gpt-4o-mini` via OpenAI, and local `BAAI/bge-small-en-v1.5` embeddings for Ragas `AnswerRelevancy`.
+
+| Metric | Baseline (`reports/baseline.json`) | Threshold (`config/thresholds.yaml`) | Status |
+|---|---:|---:|---|
+| `hit_at_5` (`hybrid+rerank`) | **1.000** (30/30) | `>= 0.80` | PASS |
+| `mrr` (`hybrid+rerank`) | **0.922** | `>= 0.60` | PASS |
+| `citation_validity_rate` (28 answered) | **1.000** | `>= 1.00` | PASS |
+| `refusal_accuracy` (10 unanswerable) | **1.000** | `>= 0.80` | PASS |
+| `faithfulness` (Ragas, 28 samples) | **0.984** | `>= 0.85` | PASS |
+| `answer_relevancy` (Ragas, 28 samples) | **0.858** | `>= 0.80` | PASS |
+| `context_precision` (Ragas, 28 samples) | **0.902** | `>= 0.70` | PASS |
+| `retrieval_latency_p50_s` / `p95_s` (`eval-fast`) | `2.23s` / `7.03s` | `<= 3.00s` / `<= 8.00s` | PASS |
+| `latency_p50_s` / `p95_s` (end-to-end `eval-full`) | `5.13s` / `26.27s` | `<= 3.00s` / `<= 8.00s` | FAIL (free-tier Gemini latency + 503 retries) |
+| `cost_per_request_usd` (free-tier generator) | `$0.00000` | `<= $0.0050` | PASS |
+
+### M6 Takeaways
+
+1. **Every quality target cleared comfortably:** Faithfulness (`0.984`), context precision (`0.902`), answer relevancy (`0.858`), citation validity (`1.000`), refusal accuracy (`1.000`), and retrieval recall (`Hit@5 = 1.000`, `MRR = 0.922`) all exceed their targets in `config/thresholds.yaml`.
+2. **Regression gate verified (`k=1` breakage test):** Setting `retrieval.top_k: 1` caused `make eval-fast` to exit non-zero (`hit_at_5` dropped `-0.133`, `mrr` dropped `-0.056`, breaching `max_metric_drop_vs_baseline = 0.030`); reverting to `top_k: 5` restored exit code `0`.
+3. **Latency calibration note:** `eval-fast` passes `latency_p50_max_s=3.0` and `latency_p95_max_s=8.0` locally (`2.23s` / `7.03s`), while end-to-end `eval-full` measures `5.13s` p50 / `26.27s` p95 due to ~2.1s CPU reranking plus Gemini free-tier API latency and transient 503 retries. `config/thresholds.yaml` was left untouched per Rule 2 for human review/calibration.
