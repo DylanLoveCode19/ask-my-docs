@@ -17,4 +17,5 @@ htmlcov/
 reports/*
 !reports/.gitkeep
 !reports/baseline.json
+data/index/
 .tmp/

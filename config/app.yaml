@@ -14,6 +14,26 @@ retrieval:
   top_k: 5
   rrf_k: 60
 
+ingest:
+  corpus_dir: data/corpus
+  index_dir: data/index
+  qdrant_collection: askdocs_chunks
+  embedding_batch_size: 64
+  qdrant_upsert_batch_size: 128
+  sources:
+    - name: langfuse
+      repo: https://github.com/langfuse/langfuse-docs
+      commit: ff79a1cc6d974fade5c12c541b55b8d459c2c913
+      upstream_root: content/docs
+      manifest: data/corpus/manifests/langfuse.txt
+      local_root: data/corpus/langfuse
+    - name: ragas
+      repo: https://github.com/vibrantlabsai/ragas
+      commit: 298b68274234c060deacab3cf5fb52aa3a20e885
+      upstream_root: docs
+      manifest: data/corpus/manifests/ragas.txt
+      local_root: data/corpus/ragas
+
 # USD per 1M tokens. Set these for the chosen provider before cost evaluation.
 # LLM_PRICE_INPUT_PER_M / LLM_PRICE_OUTPUT_PER_M in .env override these defaults.
 llm_price_input_per_m: 0.0

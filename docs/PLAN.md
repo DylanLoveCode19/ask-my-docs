@@ -22,10 +22,20 @@ and dependency rationale. M0 has no remaining acceptance blockers. M1 remains
 pending and requires a separate request.
 
 ## M1 Ingestion
-- [ ] Download/sync script for pinned Langfuse + Ragas docs; writes `data/corpus/SOURCES.md`
-- [ ] Heading-aware chunker with stable chunk ids
-- [ ] Indexer: dense vectors into Qdrant, BM25 index saved to disk
+- [x] Download/sync script for pinned Langfuse + Ragas docs; writes `data/corpus/SOURCES.md`
+- [x] Heading-aware chunker with stable chunk ids
+- [x] Indexer: dense vectors into Qdrant, BM25 index saved to disk
 - Acceptance: unit tests for chunker (sizes, overlap, stable ids); `make ingest` reports file/chunk counts
+
+**M1 acceptance complete (2026-12-18).** Implemented pinned corpus sync/loaders,
+heading-aware chunking with exact token overlap and stable IDs, and dual Qdrant +
+BM25s indexing on branch `feat/m1-ingestion`. `make lint` (ruff + strict mypy across
+28 source files) and `make test` (27 offline unit tests, including real-corpus
+invariants) passed. Live `make up && make ingest` indexed 132 files (58 Langfuse,
+74 Ragas) into 1,234 chunks (tokens min=7, median=174, max=512) with 384-dim
+`BAAI/bge-small-en-v1.5` vectors in Qdrant (`askdocs_chunks`) and `bm25s` persisted
+to `data/index/bm25/`. `uv run python -m askdocs.ingest --sync-only` reproduced all
+132 pinned documents cleanly. M2 remains pending and requires a separate request.
 
 ## M2 Hybrid retrieval
 - [ ] BM25 retriever, dense retriever, RRF fusion with tests (known rankings -> known fused order)
