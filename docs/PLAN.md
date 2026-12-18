@@ -38,9 +38,36 @@ to `data/index/bm25/`. `uv run python -m askdocs.ingest --sync-only` reproduced 
 132 pinned documents cleanly. M2 remains pending and requires a separate request.
 
 ## M2 Hybrid retrieval
-- [ ] BM25 retriever, dense retriever, RRF fusion with tests (known rankings -> known fused order)
-- [ ] `eval-fast` v0: hit@k and MRR on golden set for bm25-only, dense-only, hybrid
+- [x] BM25 retriever, dense retriever, RRF fusion with tests (known rankings -> known fused order)
+- [x] `eval-fast` v0: hit@k and MRR on golden set for bm25-only, dense-only, hybrid
 - Acceptance: hybrid >= max(bm25, dense) on hit@5, or explain why not
+
+**M2 acceptance complete (2026-12-18).** Implemented `BM25Retriever`, `DenseRetriever`,
+`reciprocal_rank_fusion`, parallel `RetrievalPipeline`, deterministic metrics (`hit@k`,
+`MRR@k`), and `eval-fast` v0 on branch `feat/m2-hybrid-retrieval`. `make lint` (ruff +
+strict mypy across 28 files) and `make test` (42 offline unit tests) passed.
+
+Live `make eval-fast` on the 30 answerable questions in `data/eval/golden.jsonl` (k=5,
+zero LLM calls):
+
+| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Mean ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `bm25` | 0.733 | 0.900 | 1.000 | 0.834 | 0.3 | 0.7 |
+| `dense` | 0.867 | 0.967 | 0.967 | 0.917 | 6.8 | 7.5 |
+| `hybrid` | 0.900 | 0.967 | 0.967 | 0.933 | 7.1 | 7.9 |
+
+**Why `hybrid` Hit@5 (0.967, 29/30) trails `bm25` (1.000, 30/30) by 1 question (`q023`):**
+`hybrid` outperforms both `bm25` and `dense` on Hit@1 (`0.900` vs `0.867` / `0.733`) and
+MRR@5 (`0.933` vs `0.917` / `0.834`), and comfortably clears the initial thresholds
+(`hit@5 >= 0.80`, `MRR >= 0.60`). The sole miss at k=5 is `q023` (*"How does the
+SemanticSimilarity metric evaluate a response in Ragas without requiring an LLM judge?"*):
+BM25 matches the exact camelCase symbol `SemanticSimilarity` at rank #3, whereas the
+bi-encoder dense model is pulled toward `"LLM judge"` (insensitive to the negation
+`"without requiring"`) and omits `semantic_similarity.md` from its top-20. In RRF, five
+dual-retrieved `"LLM as a Judge"` / `"Non LLM String Similarity"` chunks outrank the
+BM25-only #3 hit, placing `semantic_similarity.md` at **rank #8**—still inside
+`fusion_top_m=20` for M3's cross-encoder reranker to promote into top-5. M3 remains
+pending and requires a separate request.
 
 ## M3 Rerank
 - [ ] Cross-encoder reranker behind an interface (fake in tests)

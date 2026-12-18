@@ -41,6 +41,7 @@ def test_defaults_load_without_credentials() -> None:
     assert settings.retrieval.top_k > 0
     assert settings.ingest.qdrant_collection
     assert len(settings.ingest.sources) == 2
+    assert settings.eval.golden_path == "data/eval/golden.jsonl"
     assert settings.llm_api_key.get_secret_value() == ""
     assert settings.llm_model == ""
 

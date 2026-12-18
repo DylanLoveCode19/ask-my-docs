@@ -69,6 +69,13 @@ class IngestConfig(BaseModel):
     sources: list[CorpusSourceConfig] = Field(min_length=1)
 
 
+class EvalConfig(BaseModel):
+    """Evaluation dataset paths."""
+
+    model_config = ConfigDict(extra="forbid")
+    golden_path: str = Field(min_length=1)
+
+
 class Settings(BaseSettings):
     """Runtime settings; instantiate from the repository working directory."""
 
@@ -85,6 +92,7 @@ class Settings(BaseSettings):
     chunking: ChunkingConfig
     retrieval: RetrievalConfig
     ingest: IngestConfig
+    eval: EvalConfig
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""

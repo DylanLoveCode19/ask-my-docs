@@ -17,6 +17,7 @@ from qdrant_client import QdrantClient
 from askdocs.config import (
     ChunkingConfig,
     CorpusSourceConfig,
+    EvalConfig,
     IngestConfig,
     ModelConfig,
     RetrievalConfig,
@@ -117,6 +118,7 @@ def _make_settings(tmp_path: Path) -> Settings:
         ),
         llm_price_input_per_m=0.0,
         llm_price_output_per_m=0.0,
+        eval=EvalConfig(golden_path="data/eval/golden.jsonl"),
     )
 
 
