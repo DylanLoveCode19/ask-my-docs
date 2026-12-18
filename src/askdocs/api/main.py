@@ -1,4 +1,4 @@
-"""FastAPI application providing POST /ask and GET /health (M4)."""
+"""FastAPI application providing GET /, POST /ask, and GET /health."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager
 from typing import Protocol
 
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from qdrant_client import QdrantClient
 
+from askdocs.api.demo import render_demo_html
 from askdocs.api.schemas import (
     AskRequest,
     AskResponse,
@@ -139,6 +141,11 @@ class AskService:
             ),
         )
 
+    @property
+    def default_top_k(self) -> int:
+        """Return the configured retrieval top_k for default UI rendering."""
+        return self._pipeline.default_top_k
+
     def health(self) -> HealthResponse:
         """Report component health using an injected probe or pipeline state."""
         if self._health_probe is not None:
@@ -216,10 +223,17 @@ def create_app(
         owned_tracer: Tracer | None = None
         if service is not None:
             application.state.service = service
+            if settings is not None:
+                application.state.default_top_k = settings.retrieval.top_k
+            elif isinstance(service, AskService):
+                application.state.default_top_k = service.default_top_k
+            else:
+                application.state.default_top_k = 5
         else:
             active_settings = settings or Settings()
             built_service, owned_client, owned_tracer = build_ask_service(active_settings)
             application.state.service = built_service
+            application.state.default_top_k = active_settings.retrieval.top_k
         try:
             yield
         finally:
@@ -229,6 +243,11 @@ def create_app(
                 owned_client.close()
 
     application = FastAPI(title="Ask My Docs", lifespan=lifespan)
+
+    @application.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def demo_page() -> HTMLResponse:
+        default_top_k: int = application.state.default_top_k
+        return HTMLResponse(content=render_demo_html(default_top_k=default_top_k))
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

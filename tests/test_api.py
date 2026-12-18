@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from pathlib import Path
+from shutil import copyfile
 
+import pytest
 from fastapi.testclient import TestClient
 
 from askdocs.api.main import AskService, create_app
 from askdocs.api.schemas import HealthResponse
-from askdocs.config import GenerationConfig, RetrievalConfig
+from askdocs.config import GenerationConfig, RetrievalConfig, Settings
 from askdocs.generation.citations import GroundedGenerator
 from askdocs.generation.llm import LLMMessage, LLMResponse
 from askdocs.ingest.chunking import Chunk
@@ -173,3 +176,48 @@ def test_ask_endpoint_validates_request_payload() -> None:
         assert client.post("/ask", json={"question": "   "}).status_code == 422
         assert client.post("/ask", json={"question": "Valid?", "top_k": 0}).status_code == 422
         assert client.post("/ask", json={"question": "Valid?", "top_k": 21}).status_code == 422
+
+
+def test_demo_page_serves_html_at_root() -> None:
+    app = create_app(service=_build_test_service())
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    html = response.text
+    assert "Ask My Docs" in html
+    assert "/ask" in html
+    assert "/health" in html
+    assert 'value="5"' in html
+    assert "https://cdn." not in html
+    assert "fonts.googleapis.com" not in html
+
+
+def test_demo_page_respects_custom_settings_top_k(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / "config").mkdir()
+    copyfile(root / "config/app.yaml", tmp_path / "config/app.yaml")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RETRIEVAL__TOP_K", "7")
+
+    custom_settings = Settings()
+    app = create_app(service=_build_test_service(), settings=custom_settings)
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert 'value="7"' in response.text
+
+
+def test_demo_route_excluded_from_openapi_schema() -> None:
+    app = create_app(service=_build_test_service())
+    with TestClient(app) as client:
+        schema = client.get("/openapi.json").json()
+
+    paths = schema["paths"]
+    assert "/health" in paths
+    assert "/ask" in paths
+    assert "/" not in paths
