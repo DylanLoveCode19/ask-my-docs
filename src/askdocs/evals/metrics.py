@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class GoldenItem(BaseModel):
@@ -22,8 +22,20 @@ class GoldenItem(BaseModel):
     tags: list[str]
 
 
+class StageLatencies(BaseModel):
+    """Per-stage latencies in milliseconds (single query or aggregate)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bm25_ms: float = 0.0
+    dense_ms: float = 0.0
+    fuse_ms: float = 0.0
+    rerank_ms: float = 0.0
+    total_ms: float = 0.0
+
+
 class QuestionRetrievalResult(BaseModel):
-    """Per-question retrieval scores and latency."""
+    """Per-question retrieval scores and per-stage latencies."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -35,6 +47,7 @@ class QuestionRetrievalResult(BaseModel):
     hit_at_k: float
     reciprocal_rank: float
     latency_ms: float
+    stage_latencies: StageLatencies = Field(default_factory=StageLatencies)
 
 
 class RetrievalEvalSummary(BaseModel):
@@ -52,6 +65,9 @@ class RetrievalEvalSummary(BaseModel):
     mean_latency_ms: float
     p50_latency_ms: float
     p95_latency_ms: float
+    mean_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
+    p50_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
+    p95_stage_ms: StageLatencies = Field(default_factory=StageLatencies)
     per_question: list[QuestionRetrievalResult]
 
 
@@ -106,6 +122,41 @@ def percentile(values: Sequence[float], pct: float) -> float:
     return float(ordered[low] + frac * (ordered[high] - ordered[low]))
 
 
+def _aggregate_stage_latencies(
+    stages: Sequence[StageLatencies],
+) -> tuple[StageLatencies, StageLatencies, StageLatencies]:
+    """Compute mean, p50, and p95 StageLatencies across a non-empty sequence."""
+    n = len(stages)
+    bm25 = [s.bm25_ms for s in stages]
+    dense = [s.dense_ms for s in stages]
+    fuse = [s.fuse_ms for s in stages]
+    rerank = [s.rerank_ms for s in stages]
+    total = [s.total_ms for s in stages]
+
+    mean_stage = StageLatencies(
+        bm25_ms=sum(bm25) / n,
+        dense_ms=sum(dense) / n,
+        fuse_ms=sum(fuse) / n,
+        rerank_ms=sum(rerank) / n,
+        total_ms=sum(total) / n,
+    )
+    p50_stage = StageLatencies(
+        bm25_ms=percentile(bm25, 50.0),
+        dense_ms=percentile(dense, 50.0),
+        fuse_ms=percentile(fuse, 50.0),
+        rerank_ms=percentile(rerank, 50.0),
+        total_ms=percentile(total, 50.0),
+    )
+    p95_stage = StageLatencies(
+        bm25_ms=percentile(bm25, 95.0),
+        dense_ms=percentile(dense, 95.0),
+        fuse_ms=percentile(fuse, 95.0),
+        rerank_ms=percentile(rerank, 95.0),
+        total_ms=percentile(total, 95.0),
+    )
+    return mean_stage, p50_stage, p95_stage
+
+
 def evaluate_retrieval_results(
     mode: str,
     items: Sequence[GoldenItem],
@@ -113,6 +164,7 @@ def evaluate_retrieval_results(
     latencies_ms: Mapping[str, float],
     *,
     k: int,
+    stage_latencies_ms: Mapping[str, StageLatencies] | None = None,
 ) -> RetrievalEvalSummary:
     """Compute aggregate hit@1, hit@3, hit@k, MRR@k, and latency stats on answerable items."""
     answerable = [item for item in items if item.answerable]
@@ -123,6 +175,11 @@ def evaluate_retrieval_results(
     for item in answerable:
         docs = list(retrieved_by_id.get(item.id, ()))
         latency = float(latencies_ms.get(item.id, 0.0))
+        stage = (
+            stage_latencies_ms[item.id]
+            if stage_latencies_ms is not None and item.id in stage_latencies_ms
+            else StageLatencies(total_ms=latency)
+        )
         per_question.append(
             QuestionRetrievalResult(
                 id=item.id,
@@ -133,11 +190,15 @@ def evaluate_retrieval_results(
                 hit_at_k=hit_at_k(docs, item.gold_docs, k=k),
                 reciprocal_rank=reciprocal_rank(docs, item.gold_docs, k=k),
                 latency_ms=latency,
+                stage_latencies=stage,
             )
         )
 
     n = len(per_question)
     lats = [row.latency_ms for row in per_question]
+    mean_stage, p50_stage, p95_stage = _aggregate_stage_latencies(
+        [row.stage_latencies for row in per_question]
+    )
     return RetrievalEvalSummary(
         mode=mode,
         k=k,
@@ -149,5 +210,8 @@ def evaluate_retrieval_results(
         mean_latency_ms=sum(lats) / n,
         p50_latency_ms=percentile(lats, 50.0),
         p95_latency_ms=percentile(lats, 95.0),
+        mean_stage_ms=mean_stage,
+        p50_stage_ms=p50_stage,
+        p95_stage_ms=p95_stage,
         per_question=per_question,
     )

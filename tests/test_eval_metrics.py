@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from shutil import copyfile
 
@@ -12,13 +13,18 @@ import pytest
 from askdocs.config import RetrievalConfig, Settings
 from askdocs.evals.metrics import (
     GoldenItem,
+    StageLatencies,
     evaluate_retrieval_results,
     hit_at_k,
     load_golden_dataset,
     percentile,
     reciprocal_rank,
 )
-from askdocs.evals.run_eval import run_fast_eval
+from askdocs.evals.run_eval import (
+    format_retrieval_markdown,
+    format_retrieval_table,
+    run_fast_eval,
+)
 from askdocs.ingest.chunking import Chunk
 from askdocs.retrieval.fusion import RetrievedChunk
 from askdocs.retrieval.pipeline import RetrievalPipeline
@@ -80,8 +86,19 @@ def test_evaluate_retrieval_results_skips_unanswerable_items() -> None:
         "q2": ["x.md", "b.md"],
     }
     latencies = {"q1": 10.0, "q2": 30.0}
+    stage_latencies = {
+        "q1": StageLatencies(bm25_ms=1.0, dense_ms=4.0, fuse_ms=0.2, rerank_ms=5.0, total_ms=10.0),
+        "q2": StageLatencies(bm25_ms=3.0, dense_ms=8.0, fuse_ms=0.6, rerank_ms=15.0, total_ms=30.0),
+    }
 
-    summary = evaluate_retrieval_results("hybrid", items, retrieved, latencies, k=5)
+    summary = evaluate_retrieval_results(
+        "hybrid+rerank",
+        items,
+        retrieved,
+        latencies,
+        k=5,
+        stage_latencies_ms=stage_latencies,
+    )
 
     assert summary.num_questions == 2
     assert summary.hit_at_1 == pytest.approx(0.5)
@@ -89,6 +106,12 @@ def test_evaluate_retrieval_results_skips_unanswerable_items() -> None:
     assert summary.hit_at_k == pytest.approx(1.0)
     assert summary.mrr == pytest.approx(0.75)
     assert summary.mean_latency_ms == pytest.approx(20.0)
+    assert summary.mean_stage_ms.bm25_ms == pytest.approx(2.0)
+    assert summary.mean_stage_ms.dense_ms == pytest.approx(6.0)
+    assert summary.mean_stage_ms.fuse_ms == pytest.approx(0.4)
+    assert summary.mean_stage_ms.rerank_ms == pytest.approx(10.0)
+    assert summary.p50_stage_ms.rerank_ms == pytest.approx(10.0)
+    assert summary.p95_stage_ms.rerank_ms == pytest.approx(14.5)
 
 
 def test_load_real_golden_dataset() -> None:
@@ -98,7 +121,7 @@ def test_load_real_golden_dataset() -> None:
     assert sum(1 for item in items if not item.answerable) == 10
 
 
-def test_run_fast_eval_evaluates_bm25_dense_and_hybrid(
+def test_run_fast_eval_evaluates_all_four_modes_and_formats_tables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for name in list(os.environ):
@@ -172,16 +195,48 @@ def test_run_fast_eval_evaluates_bm25_dense_and_hybrid(
                 for i, c in enumerate(self._chunks[:top_n])
             ]
 
+    class FakeReranker:
+        def rerank(
+            self,
+            query: str,
+            candidates: Sequence[RetrievedChunk],
+            *,
+            top_k: int | None = None,
+        ) -> list[RetrievedChunk]:
+            scored = [
+                RetrievedChunk(
+                    chunk=item.chunk,
+                    score=5.0 if item.chunk.doc == "langfuse/caching.mdx" else -1.0,
+                    source_stage="rerank",
+                )
+                for item in candidates
+            ]
+            scored.sort(key=lambda item: -item.score)
+            return scored if top_k is None else scored[:top_k]
+
+    # Put miss_chunk ahead of hit_chunk in both retrievers so hybrid ranks hit_chunk #2,
+    # while FakeReranker promotes hit_chunk to #1.
     pipeline = RetrievalPipeline(
         bm25_retriever=StubRetriever([miss_chunk, hit_chunk], "bm25"),
-        dense_retriever=StubRetriever([hit_chunk, miss_chunk], "dense"),
+        dense_retriever=StubRetriever([miss_chunk, hit_chunk], "dense"),
         config=RetrievalConfig(bm25_top_n=5, dense_top_n=5, fusion_top_m=5, top_k=5, rrf_k=60),
+        reranker=FakeReranker(),
     )
 
     summaries = run_fast_eval(settings, pipeline=pipeline)
 
-    assert set(summaries.keys()) == {"bm25", "dense", "hybrid"}
+    assert set(summaries.keys()) == {"bm25", "dense", "hybrid", "hybrid+rerank"}
     assert summaries["bm25"].mrr == pytest.approx(0.5)
-    assert summaries["dense"].mrr == pytest.approx(1.0)
-    assert summaries["hybrid"].hit_at_k == pytest.approx(1.0)
-    assert summaries["hybrid"].num_questions == 1
+    assert summaries["dense"].mrr == pytest.approx(0.5)
+    assert summaries["hybrid"].mrr == pytest.approx(0.5)
+    assert summaries["hybrid+rerank"].hit_at_1 == pytest.approx(1.0)
+    assert summaries["hybrid+rerank"].mrr == pytest.approx(1.0)
+    assert summaries["hybrid+rerank"].num_questions == 1
+
+    ascii_table = format_retrieval_table(summaries)
+    for token in ("bm25", "dense", "hybrid", "hybrid+rerank", "Rerank ms", "Before/After"):
+        assert token in ascii_table
+
+    md_table = format_retrieval_markdown(summaries)
+    for token in ("| `bm25` |", "| `dense` |", "| `hybrid` |", "| `hybrid+rerank` |", "Rerank ms"):
+        assert token in md_table
