@@ -75,8 +75,8 @@ def test_load_real_thresholds_yaml() -> None:
     assert thresholds.ragas.faithfulness_min == pytest.approx(0.85)
     assert thresholds.ragas.answer_relevancy_min == pytest.approx(0.80)
     assert thresholds.ragas.context_precision_min == pytest.approx(0.70)
-    assert thresholds.performance.latency_p50_max_s == pytest.approx(3.0)
-    assert thresholds.performance.latency_p95_max_s == pytest.approx(8.0)
+    assert thresholds.performance.latency_p50_max_s == pytest.approx(5.0)
+    assert thresholds.performance.latency_p95_max_s == pytest.approx(10.0)
     assert thresholds.performance.cost_per_request_max_usd == pytest.approx(0.005)
     assert thresholds.regression.max_metric_drop_vs_baseline == pytest.approx(0.03)
 
@@ -139,8 +139,8 @@ def test_evaluate_gate_full_mode_checks_citations_refusal_ragas_latency_and_cost
         answer_relevancy=0.75,
         context_precision=0.65,
         ragas_num_samples=20,
-        latency_p50_s=4.5,
-        latency_p95_s=9.5,
+        latency_p50_s=6.5,
+        latency_p95_s=12.5,
         cost_per_request_usd=0.01,
         total_cost_usd=0.40,
     )
