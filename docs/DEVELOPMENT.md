@@ -8,7 +8,10 @@ retrieval metrics. M3 adds local ONNX cross-encoder reranking (`BAAI/bge-reranke
 via `fastembed`), per-stage latency tracking, and before/after reporting in
 `docs/RESULTS.md`. M4 adds grounded JSON generation, citation validation with corrective
 retry, a rerank confidence gate, token cost accounting, and the `POST /ask` + `GET /health`
-FastAPI endpoints. Langfuse tracing and full Ragas evaluation remain reserved for M5–M6.
+FastAPI endpoints. M5 adds Langfuse v5 OpenTelemetry tracing with per-stage spans
+(`retrieve_bm25`, `retrieve_dense`, `fuse`, `rerank`, `generate`, `validate_citations`),
+structured per-request latency and cost logging, and per-stage p50/p95 eval metrics.
+Full Ragas evaluation and CI gating remain reserved for M6.
 
 ## Setup and checks
 
@@ -51,8 +54,9 @@ against the local BM25 index and running Qdrant instance to report `hit@1`, `hit
 `p95`), and before/after rerank deltas for `bm25`, `dense`, `hybrid`, and `hybrid+rerank`
 with zero LLM calls (pass `--markdown` for a GitHub-Flavored Markdown table; see
 `docs/RESULTS.md`). Run `uv run python -m askdocs.evals.run_eval --mode generation` to
-evaluate M4 citation validity and refusal accuracy across all 40 golden questions using
-your configured `.env` LLM endpoint. `make eval-full` is reserved for M6.
+evaluate M4/M5 citation validity, refusal accuracy, per-stage p50/p95 latencies, and cost
+across all 40 golden questions using your configured `.env` LLM endpoint (pass `--trace` to
+also send Langfuse traces and deterministic eval scores). `make eval-full` is reserved for M6.
 
 ## Configuration
 
@@ -82,6 +86,9 @@ M0 does not alter or load it. The golden dataset is also unchanged.
 - `openai` provides the OpenAI-compatible LLM client for M4 grounded generation (and will
   be reused for the M6 Ragas judge); `httpx` in the `dev` group backs FastAPI `TestClient`
   in offline API tests.
+- `langfuse` (v5 OpenTelemetry-native SDK) powers M5 Langfuse Cloud tracing, generation
+  token/cost telemetry, and trace scoring; offline tests and unconfigured runs swap in
+  `NoopTracer` automatically with zero network calls.
 - Hatchling builds the `src/askdocs` package for editable installs and wheels.
 - pytest, Ruff, and mypy provide offline tests, linting, and strict type checking.
 

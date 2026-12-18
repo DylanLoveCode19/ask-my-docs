@@ -107,3 +107,26 @@ def test_invalid_generation_config_is_rejected(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("GENERATION__MAX_TOKENS", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_langfuse_base_url_and_host_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    default_settings = Settings()
+    assert default_settings.effective_langfuse_host == "https://cloud.langfuse.com"
+
+    Path(".env").write_text(
+        "LANGFUSE_BASE_URL=https://us.cloud.langfuse.com/\n",
+        encoding="utf-8",
+    )
+    base_url_settings = Settings()
+    assert base_url_settings.effective_langfuse_host == "https://us.cloud.langfuse.com"
+
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://eu.cloud.langfuse.com/")
+    host_settings = Settings()
+    assert host_settings.effective_langfuse_host == "https://eu.cloud.langfuse.com"
+
+
+def test_invalid_observability_config_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OBSERVABILITY__SAMPLE_RATE", "1.5")
+    with pytest.raises(ValidationError):
+        Settings()

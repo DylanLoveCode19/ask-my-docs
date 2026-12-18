@@ -74,11 +74,26 @@ reports/           # eval outputs (gitignored except baseline.json)
   `POST /ask` and `GET /health` via `create_app(service=...)` with lazy lifespan
   initialization so importing the module or running offline `TestClient` tests needs no
   external services.
+- **Observability & tracing (M5):** `Tracer` / `SpanHandle` protocols in
+  `obs/tracing.py` isolate Langfuse from retrieval, generation, API, and test code.
+  `build_tracer(settings)` returns `NoopTracer` (ContextVar-backed 32-hex `trace_id`,
+  zero network) when Langfuse credentials are unset or `observability.enabled=false`,
+  and `LangfuseTracer` (OpenTelemetry-native Langfuse v5) when configured via
+  `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` / `LANGFUSE_HOST`.
+  `AskService.ask` starts a root `ask` trace in a fresh OpenTelemetry root context (so
+  FastAPI's internal HTTP telemetry span never creates a dangling parent), propagates
+  `contextvars.copy_context()` into `ThreadPoolExecutor` workers so parallel
+  `retrieve_bm25` and `retrieve_dense` spans stay nested under `ask`, and records
+  `fuse`, `rerank`, `generate` (model, `usage_details`, `cost_details`), and
+  `validate_citations` spans, returning the real Langfuse `trace_id` in `AskResponse`.
+  `obs/logging.py` emits one structured JSON `ask_request` log line per request with
+  per-stage latencies, tokens, and computed USD cost. `evals/metrics.py` aggregates
+  p50/p95 latencies across all 6 stages plus cost percentiles, and `--mode generation --trace`
+  attaches deterministic `citation_valid` / `refusal_correct` scores to traces.
 - **Local models = near-zero marginal cost.** Only the generator and the Ragas judge call an API.
 - **Provider-agnostic LLM:** one `LLMClient` protocol; base URL, key and model come from env.
 - **Cost accounting:** price per 1M input/output tokens in `config/app.yaml`;
   `obs/cost.py` computes USD per request from reported usage.
-- **Tracing:** wrapper around Langfuse so tests can swap in a no-op tracer.
 - **Eval cost control:** `eval-fast` never calls an LLM. `eval-full` caches LLM and judge
   outputs on disk keyed by (question, config hash).
 - **Baseline file:** `reports/baseline.json` is committed after M6; CI compares

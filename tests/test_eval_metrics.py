@@ -337,3 +337,84 @@ def test_evaluate_generation_results_computes_citation_validity_and_refusal_accu
     rendered = format_generation_summary(summary)
     assert "Citation validity rate" in rendered
     assert "Refusal accuracy" in rendered
+
+
+def test_evaluate_generation_results_aggregates_stage_latencies_and_cost_percentiles() -> None:
+    chunk = Chunk(
+        chunk_id="c1",
+        doc="langfuse/caching.mdx",
+        source="langfuse",
+        heading_path="Caching",
+        text="Default cache TTL is 60 seconds in Langfuse SDKs.",
+        start_char=0,
+        end_char=49,
+        token_count=10,
+    )
+    rc = RetrievedChunk(chunk=chunk, score=5.0, source_stage="rerank")
+    rows = [
+        QuestionGenerationResult(
+            id="q1",
+            answerable=True,
+            refused=False,
+            attempts=1,
+            citations=[
+                Citation(
+                    doc="langfuse/caching.mdx",
+                    chunk_id="c1",
+                    quote="Default cache TTL is 60 seconds in Langfuse SDKs.",
+                )
+            ],
+            citations_valid=True,
+            latency_ms=100.0,
+            stage_latencies=StageLatencies(
+                bm25_ms=1.0,
+                dense_ms=5.0,
+                fuse_ms=0.1,
+                rerank_ms=40.0,
+                generate_ms=50.0,
+                validate_ms=1.0,
+                total_ms=100.0,
+            ),
+            usage=TokenUsage(prompt_tokens=100, completion_tokens=20, cost_usd=0.001),
+        ),
+        QuestionGenerationResult(
+            id="q2",
+            answerable=True,
+            refused=False,
+            attempts=1,
+            citations=[
+                Citation(
+                    doc="langfuse/caching.mdx",
+                    chunk_id="c1",
+                    quote="Default cache TTL is 60 seconds in Langfuse SDKs.",
+                )
+            ],
+            citations_valid=True,
+            latency_ms=300.0,
+            stage_latencies=StageLatencies(
+                bm25_ms=3.0,
+                dense_ms=15.0,
+                fuse_ms=0.3,
+                rerank_ms=80.0,
+                generate_ms=200.0,
+                validate_ms=3.0,
+                total_ms=300.0,
+            ),
+            usage=TokenUsage(prompt_tokens=200, completion_tokens=60, cost_usd=0.003),
+        ),
+    ]
+
+    summary = evaluate_generation_results(
+        rows,
+        retrieved_by_id={"q1": [rc], "q2": [rc]},
+        config=GenerationConfig(),
+    )
+
+    assert summary.mean_stage_ms.generate_ms == pytest.approx(125.0)
+    assert summary.p50_stage_ms.generate_ms == pytest.approx(125.0)
+    assert summary.p95_stage_ms.generate_ms == pytest.approx(192.5)
+    assert summary.p50_stage_ms.rerank_ms == pytest.approx(60.0)
+    assert summary.p50_cost_usd == pytest.approx(0.002)
+    assert summary.p95_cost_usd == pytest.approx(0.0029)
+    rendered = format_generation_summary(summary)
+    assert "Stage p50 / p95" in rendered
