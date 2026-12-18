@@ -21,7 +21,7 @@ src/askdocs/
   retrieval/       # bm25.py, dense.py, fusion.py (RRF), rerank.py, pipeline.py
   generation/      # prompts.py, llm.py, citations.py
   obs/             # tracing.py (Langfuse wrapper), cost.py (token -> USD from config)
-  api/             # main.py (FastAPI), schemas.py
+  api/             # main.py (FastAPI), schemas.py, demo.py (GET / demo UI)
   evals/           # run_eval.py, metrics.py, ragas_runner.py, report.py
 config/            # app.yaml (models, k values, chunk size, prices), thresholds.yaml
 data/corpus/       # pinned docs + SOURCES.md
@@ -71,7 +71,8 @@ reports/           # eval outputs (gitignored except baseline.json)
   verbatim/near-verbatim substring match via `quote_matches_chunk` with minimum length
   `min_quote_chars=12` and `quote_match_threshold=0.90`), performs up to `max_retries=1`
   corrective retries on failure, and otherwise refuses cleanly. `api/main.py` exposes
-  `POST /ask` and `GET /health` via `create_app(service=...)` with lazy lifespan
+  `GET /` (zero-dependency HTML demo page from `api/demo.py`, excluded from OpenAPI),
+  `POST /ask`, and `GET /health` via `create_app(service=...)` with lazy lifespan
   initialization so importing the module or running offline `TestClient` tests needs no
   external services.
 - **Observability & tracing (M5):** `Tracer` / `SpanHandle` protocols in

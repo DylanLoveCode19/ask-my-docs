@@ -14,6 +14,8 @@ structured per-request latency and cost logging, and per-stage p50/p95 eval metr
 M6 adds threshold + baseline regression gating (`evals/report.py`), disk-cached Ragas v0.4
 evaluation (`evals/ragas_runner.py`), committed `reports/baseline.json`, and GitHub Actions
 CI gates (`ci.yml` for `eval-fast` on every PR; `eval-full.yml` nightly or on label `full-eval`).
+M7 adds the top-level `README.md` (architecture diagram, quickstart, results tables, trace
+screenshot, cost/latency notes) and a zero-dependency minimal demo page at `GET /`.
 
 ## Setup and checks
 
@@ -42,9 +44,10 @@ uv run mypy src
 uv run pytest -q
 ```
 
-`make run` starts the API on port 8000 with Swagger at `/docs`, serving `GET /health`
-and `POST /ask` (requires Qdrant via `make up`, indexed corpus via `make ingest`, and
-`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` in `.env`). `POST /ingest` is optional.
+`make run` starts the API on port 8000 with the minimal demo page at `/` and Swagger at
+`/docs`, serving `GET /`, `GET /health`, and `POST /ask` (requires Qdrant via `make up`,
+indexed corpus via `make ingest`, and `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` in `.env`).
+`POST /ingest` is optional.
 `make up` requires Docker Compose and starts Qdrant with a persistent named volume.
 `make ingest` runs `uv run python -m askdocs.ingest` against the local pinned corpus in
 `data/corpus/`, rebuilding the Qdrant collection (`askdocs_chunks`) and `data/index/bm25/`

@@ -177,6 +177,26 @@ Committed `reports/baseline.json` (`git_sha=8880bec`, `config_hash=84bcb05518aa6
   a separate request.
 
 ## M7 Polish
-- [ ] README: architecture diagram, quickstart, results table, trace screenshot, cost notes
-- [ ] Optional minimal demo page
+- [x] README: architecture diagram, quickstart, results table, trace screenshot, cost notes
+- [x] Optional minimal demo page
 - Acceptance: a stranger can run `make up ingest run` and get a cited answer in under 10 minutes
+
+**M7 acceptance complete (2026-12-19).** Added root `README.md` (Mermaid architecture diagram,
+<10-minute quickstart with `curl` examples, retrieval ablation + `reports/baseline.json` results
+tables, embedded Langfuse trace screenshot `docs/img/langfuse_trace.png`, and cost/latency notes),
+implemented a zero-dependency minimal demo page (`src/askdocs/api/demo.py` served at `GET /`,
+excluded from OpenAPI, using configured `retrieval.top_k`), added 3 offline FastAPI demo tests in
+`tests/test_api.py`, and updated `docs/ARCHITECTURE.md` and `docs/DEVELOPMENT.md` on branch
+`feat/m7-polish`.
+
+Verification passed:
+- **Offline checks:** `make lint` (`ruff` clean, `mypy --strict` clean across 30 source files),
+  `make test` (**88 offline unit tests passed**), `docker compose config --quiet`, and all 14 local
+  `README.md` links/images verified on disk.
+- **Timed live quickstart (< 1 minute total):** `make up` (`0.0s`), `make ingest` (`24.93s`, 132
+  files → 1,234 chunks), FastAPI startup (`< 5s`), `GET /health` (`200 ok`), `GET /` (`200
+  text/html`), `POST /ask` answerable (`200`, `refused: false`, verified citation from
+  `langfuse/prompt-management/features/caching.mdx`, `trace_id=96cd7e0954580041596e0b43fa4462b7`),
+  and `POST /ask` unanswerable (`200`, `refused: true`, `citations: []`, `0` LLM tokens).
+- **Regression gate:** `make eval-fast` exited `0` (`PASS`: `Hit@5=1.000`, `MRR=0.944`,
+  `p50=1.39s`, `p95=1.55s`). All milestones M0–M7 are complete.

@@ -59,6 +59,11 @@ class RetrievalPipeline:
         """Return True when a cross-encoder reranker is configured."""
         return self._reranker is not None
 
+    @property
+    def default_top_k(self) -> int:
+        """Return the configured default top_k value."""
+        return self._config.top_k
+
     def _timed_retrieve(
         self,
         retriever: Retriever,
